@@ -1243,11 +1243,14 @@ def _register_verify(server: MCPServer, load_dataset: Callable[[str], Table]) ->
     server.tool(name="verify_rdd", description=verify_rdd_tool.__doc__)(verify_rdd_tool)
 
     async def verify_extrapolation_tool(
-        dataset: str, features: list[str], query: dict[str, float]
+        dataset: str,
+        features: list[str],
+        query: dict[str, float | str],
+        ranges: dict[str, list[float | str]] | None = None,
     ) -> str:
         table = _load(dataset)
         report = await asyncio.to_thread(
-            verify_extrapolation, table.rows, features, query
+            verify_extrapolation, table.rows, features, query, ranges=ranges
         )
         return f"Extrapolation check for {query}:\n\n{report.render()}"
 
@@ -1255,8 +1258,12 @@ def _register_verify(server: MCPServer, load_dataset: Callable[[str], Table]) ->
         "Check whether a prediction `query` (a {feature: value} point) lies within the "
         "training support of `features` before trusting the model there: flags a value "
         "outside a feature's observed range, or an unobserved combination "
-        "(Mahalanobis). Returns sound (in support) / unsound (extrapolating) / "
-        "inconclusive."
+        "(Mahalanobis). A string value is a category, flagged when the dataset never "
+        "has that level; the numbers are then checked on the rows at that level. If "
+        "the dataset is only a sample, pass `ranges` ({feature: [low, high]} or "
+        "{feature: [levels]}) to replace its range or levels at every level; the "
+        "combination check still uses its rows. Returns sound (in support) / unsound "
+        "(extrapolating) / inconclusive."
     )
     server.tool(
         name="verify_extrapolation", description=verify_extrapolation_tool.__doc__
