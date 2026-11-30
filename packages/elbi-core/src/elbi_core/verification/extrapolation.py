@@ -68,7 +68,7 @@ def verify_extrapolation(
     unseen: dict[str, str] = {}
     never = False
     if cats:
-        seen = {f: {_level(r.get(f)) for r in kept} for f in cats}
+        seen = {f: {_level(r.get(f)) for r in rows} for f in cats}
         unseen = {f: v for f, v in cats.items() if v not in supplied.get(f, seen[f])}
         at = [r for r in kept if all(_level(r.get(f)) == v for f, v in cats.items())]
         never = not unseen and not at and all(v in seen[f] for f, v in cats.items())

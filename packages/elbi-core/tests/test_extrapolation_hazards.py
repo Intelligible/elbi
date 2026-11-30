@@ -165,6 +165,17 @@ def test_levels_each_seen_but_never_together_are_unsound() -> None:
     assert "never" in report.checks[0].detail
 
 
+def test_level_only_on_incomplete_rows_is_never_together() -> None:
+    # gold is in the data, but only on rows with no region
+    rows = [{"plan": "gold", "region": "", "tenure": str(i)} for i in range(40)]
+    rows += [{"plan": "basic", "region": "east", "tenure": str(i)} for i in range(40)]
+    query = {"plan": "gold", "region": "east", "tenure": 10.0}
+    report = verify_extrapolation(rows, [*query], query)
+    assert report.verdict == "unsound"
+    assert "never" in report.checks[0].detail
+    assert "unseen" not in report.checks[0].detail
+
+
 def test_a_level_with_fewer_than_30_rows_is_inconclusive() -> None:
     rows = [*_by_contract(), {"contract": "three_year", "tenure": "30"}]
     query = {"contract": "three_year", "tenure": 30.0}
