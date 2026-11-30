@@ -12,6 +12,7 @@ export type NodeType =
   | "metric"
   | "monitor"
   | "semantic_model"
+  | "file"
 
 export interface CatalogRecord {
   id: string

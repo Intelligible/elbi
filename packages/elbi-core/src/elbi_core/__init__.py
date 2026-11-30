@@ -4,6 +4,7 @@ The public surface is small and stable:
 
 * :func:`derivation`: register a compute function as a derivation.
 * :class:`Dataset`: a logical reference to a named data source.
+* :class:`File`: a logical reference to a named file or directory input.
 * :class:`SemanticModel`: a governed semantic model a derivation can consume.
 * :class:`Context`: resolved inputs handed to a compute function.
 * :class:`Artifact`: the output of a derivation.
@@ -76,7 +77,7 @@ from .dashboard import (
     resolve_widget,
     validate_dashboard,
 )
-from .dataset import Dataset
+from .dataset import Dataset, File
 from .derivation import Derivation, derivation
 from .errors import (
     AuthorizationError,
@@ -272,6 +273,7 @@ __all__ = [
     "FeatureStore",
     "FeatureView",
     "FieldSpec",
+    "File",
     "ForeignKey",
     "Format",
     "GoldenCase",

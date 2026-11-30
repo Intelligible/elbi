@@ -124,6 +124,57 @@ def test_validate_fails_on_binding_to_missing_file(
     assert "not an existing file" in result.output
 
 
+_READS_FILES = """\
+from elbi_core import Artifact, Context, File, derivation, serve
+
+
+@derivation(
+    inputs={"model": File("model"), "weights": File("weights")}, serve=serve.text()
+)
+def model_files(ctx: Context) -> Artifact:
+    \"\"\"The bound model's hash.\"\"\"
+    return Artifact.text(ctx.input("model").sha256)
+"""
+
+
+@pytest.mark.parametrize(
+    ("weights", "exit_code", "expected"),
+    [
+        ("./weights", 0, "conform to the spec"),
+        ("./missing", 1, "file input 'weights' is bound to './missing'"),
+        # The two bindings the runner refuses at run time.
+        (None, 1, "file input 'weights' has no binding"),
+        (
+            '{connection: "sqlite:///x.db", table: t}',
+            1,
+            "file input 'weights' is bound to a SQL source",
+        ),
+    ],
+)
+def test_validate_checks_file_inputs_bound_to_a_file_or_directory(
+    scaffold: Callable[[str], Path],
+    runner: CliRunner,
+    weights: str | None,
+    exit_code: int,
+    expected: str,
+) -> None:
+    project = scaffold("standard")
+    (project / "model.bin").write_bytes(b"m")
+    (project / "weights").mkdir()
+    (project / "derivations" / "model_files.py").write_text(
+        _READS_FILES, encoding="utf-8"
+    )
+    with (project / "elbi.dev.yaml").open("a", encoding="utf-8") as dev:
+        dev.write("  model: ./model.bin\n")
+        if weights is not None:
+            dev.write(f"  weights: {weights}\n")
+    result = runner.invoke(
+        app, ["validate", "-C", str(project)], catch_exceptions=False
+    )
+    assert result.exit_code == exit_code, result.output
+    assert expected in result.output
+
+
 def test_validate_skips_wiring_check_without_dev_bindings(
     scaffold: Callable[[str], Path], runner: CliRunner
 ) -> None:

@@ -222,6 +222,8 @@ class _WarehouseBindings(DataBindings):
     """Dataset bindings that resolve every name to a warehouse Delta table.
 
     The runner uses these so a derivation's dataset inputs come from the warehouse.
+    File inputs resolve through the inherited ``file_input`` from ``bindings``, the
+    project's own ``elbi.dev.yaml``, as they do for :class:`_RequestBindings`.
     ``version`` returns the stored ingest version when present (a zero-read cache
     check that changes when a source is re-synced), otherwise a content hash of the
     rows, so the derivation cache invalidates exactly when the data changes.
@@ -579,7 +581,9 @@ def build(
 
     # Derivations resolve dataset inputs from the warehouse through these bindings, so
     # metrics, the feature store, dashboards, and orchestration read the warehouse too.
+    local_bindings = DataBindings.load(project.bindings_path).bindings
     warehouse_bindings = _WarehouseBindings(
+        bindings=local_bindings,
         warehouse=warehouse_service,
         fingerprint=ingest_version,
     )
@@ -860,7 +864,9 @@ def build(
         }
         runner = Runner(
             project.registry,
-            bindings=_RequestBindings(tables=dict.fromkeys(dataset_names, rows)),
+            bindings=_RequestBindings(
+                bindings=local_bindings, tables=dict.fromkeys(dataset_names, rows)
+            ),
             base_dir=project.base_dir,
             executor=RoutingExecutor(
                 # Sized by the default profile, so agent-written code is bounded by the

@@ -17,7 +17,7 @@ from typing import Any, Literal, Union
 from .cache import DEFAULT as DEFAULT_CACHE
 from .cache import CachePolicy
 from .context import Context
-from .dataset import Dataset
+from .dataset import Dataset, File
 from .errors import DerivationError
 from .param import Param
 from .quality.contract import DataContract
@@ -26,8 +26,9 @@ from .semantic_model import SemanticModel
 from .serve import Serve
 from .spec import SPEC_VERSION, validate_manifest
 
-#: An input is a raw dataset, another derivation's output, or a governed semantic model.
-InputSpec = Union[Dataset, SemanticModel, "Derivation"]
+#: An input is a raw dataset, a file, another derivation's output, or a governed
+#: semantic model.
+InputSpec = Union[Dataset, File, SemanticModel, "Derivation"]
 
 ComputeFn = Callable[[Context], Any]
 
@@ -143,6 +144,12 @@ class Derivation:
             if isinstance(value, Dataset)
         }
 
+    def file_inputs(self) -> dict[str, File]:
+        """The subset of inputs that are files or directories, keyed by input name."""
+        return {
+            key: value for key, value in self.inputs.items() if isinstance(value, File)
+        }
+
     def derivation_inputs(self) -> dict[str, Derivation]:
         """The subset of inputs that are upstream derivations, keyed by name."""
         return {
@@ -189,8 +196,8 @@ def derivation(
         serve: The serve contract. Optional; a derivation with no serve contract
             is *internal* (usable as an input to other derivations, not exposed to
             agents over MCP).
-        inputs: Map of input name to a :class:`Dataset`, an upstream
-            :class:`Derivation`, or a
+        inputs: Map of input name to a :class:`Dataset`, a :class:`File`, an
+            upstream :class:`Derivation`, or a
             :class:`~elbi.semantic_model.SemanticModel`.
         params: Map of parameter name to a :class:`~elbi.param.Param`.
             Supplied by the agent at run time and exposed as the served tool's
@@ -257,6 +264,8 @@ def derivation(
 def _input_to_manifest(value: InputSpec) -> dict[str, Any]:
     if isinstance(value, Dataset):
         return {"kind": "dataset", "ref": value.name}
+    if isinstance(value, File):
+        return {"kind": "file", "ref": value.name}
     if isinstance(value, SemanticModel):
         return {"kind": "semantic_model", "ref": value.name}
     return {"kind": "derivation", "ref": value.name}

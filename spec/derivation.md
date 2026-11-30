@@ -1,6 +1,6 @@
 # The Open Derivation Spec (ODS)
 
-**Version 1.1**
+**Version 1.2**
 
 This document is the normative specification of an elbi *derivation*. It
 uses the keywords MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY as defined in
@@ -45,9 +45,9 @@ A manifest MUST NOT contain properties beyond those defined here
 Each entry in `inputs` is keyed by an input name matching `^[a-z][a-z0-9_]*$` and
 is an object with:
 
-- `kind` (required): `"dataset"`, `"derivation"`, or `"semantic_model"`.
-- `ref` (required): the name of the referenced dataset, derivation, or semantic
-  model.
+- `kind` (required): `"dataset"`, `"derivation"`, `"semantic_model"`, or `"file"`.
+- `ref` (required): the name of the referenced dataset, file, derivation, or
+  semantic model.
 - `required` (optional, default `true`): whether the input must be bound for the
   derivation to run.
 
@@ -64,6 +64,13 @@ validated is the implementation's concern. Because a semantic model is static
 content rather than a computation, such an input MUST NOT imply a `dependsOn`
 edge. An implementation SHOULD version the derivation by the document's content,
 so that editing a definition invalidates the results derived from it.
+
+An input whose `kind` is `"file"` binds a file or a directory that the
+derivation reads as bytes, such as a trained model artifact. How the name is
+bound to a path is the implementation's concern. Such an input MUST NOT imply a
+`dependsOn` edge. An implementation SHOULD version the derivation by the content
+of every file the input covers, so that changing a byte or renaming a file in a
+bound directory invalidates the results derived from it.
 
 The dependency graph implied by `dependsOn` MUST be acyclic. Cycle detection is
 the responsibility of the runner, not the schema.

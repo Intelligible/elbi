@@ -855,7 +855,7 @@ function Section({
   )
 }
 
-const UPSTREAM: NodeType[] = ["dataset", "derivation", "semantic_model"]
+const UPSTREAM: NodeType[] = ["dataset", "derivation", "semantic_model", "file"]
 
 /** Upstream sources and downstream consumers of a metric, from the lineage graph. */
 function LineageSection({ metric }: { metric: Metric }) {

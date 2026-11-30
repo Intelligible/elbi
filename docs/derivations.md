@@ -20,7 +20,7 @@ def churn_risk(ctx: Context) -> Artifact:
     return Artifact.table(scored)
 ```
 
-- `inputs` maps a name to a `Dataset` or to another
+- `inputs` maps a name to a `Dataset`, a `File`, or another
   derivation. The compute function reads each with `ctx.input(name)`.
 - `serve` declares how an agent sees the result. It is optional: a derivation
   without one is *internal* (usable as an input to other derivations, not exposed
@@ -35,7 +35,8 @@ so an invalid derivation fails on import, not when an agent calls it.
 A dataset input resolves to a `Table`; `.rows` is a
 list of dicts. A derivation input resolves to the upstream
 `Artifact`; read `.value`. A semantic-model input resolves to the
-`SemanticModel` itself; read `.metrics`.
+`SemanticModel` itself; read `.metrics`. A file input resolves to a `FileInput`;
+see [File inputs](#file-inputs).
 
 ```python
 @derivation(
@@ -87,6 +88,63 @@ Three things follow from binding it as an input rather than reading a file:
 
 See [Metrics](metrics.md#interchange-with-osi) for importing and exporting OSI
 documents as metric sets.
+
+### File inputs
+
+A derivation can read a file or a directory, such as a trained model, by declaring it
+with `File`:
+
+```python
+from elbi_core import Artifact, Context, Dataset, File, derivation, serve
+
+
+@derivation(
+    inputs={"model": File("churn_model"), "customers": Dataset("customers")},
+    serve=serve.table(title="Churn scores"),
+)
+def churn_scores(ctx: Context) -> Artifact:
+    model = ctx.input("model")
+    weights = pickle.loads(model.path.read_bytes())
+    ...
+```
+
+Bind the name to a file or directory in `elbi.dev.yaml`, the same way as a dataset
+(`env(VAR)` works too). A SQL binding is refused, because a file input is read as bytes,
+and `elbi validate` reports a path that does not exist:
+
+```yaml
+data:
+  churn_model: ./models/churn.pkl
+```
+
+The input's **SHA-256 versions the derivation**, so changing the file recomputes it and
+leaving it alone is a cache hit. `ctx.input("model").sha256` is the hash. A directory's
+hash is elbi's own format, a hash of every file's relative path and SHA-256, so an edit,
+an added or removed file, or a rename all count as a change. It covers every file under
+the directory, dotfiles included, and follows symlinked directories, skipping a link
+back into one it is already inside. A dangling symlink or an unreadable file fails the
+run with an error naming it.
+
+To accept only one exact file, compare the hash in the compute function:
+
+```python
+    if model.sha256 != EXPECTED_SHA256:  # the hash of the file you validated
+        raise ValueError(f"churn_model is {model.sha256}, not the validated model")
+```
+
+A refused run caches nothing, so putting the validated file back is a cache hit again.
+
+Every run hashes the input in full, so any change to its content is seen, even one
+that keeps the old size and modification time. A file whose content changes while the
+derivation runs fails that run, which caches nothing; run it again.
+
+File inputs are read on the machine running the derivation, through that project's
+`elbi.dev.yaml`: in `elbi test`, `elbi mcp`, a `Runner` in Python, and the app
+(`elbi serve`, and `elbi run`, which drives it). The app reads `elbi.dev.yaml` when it
+starts, so restart it after rebinding a path. A notebook preview skips a derivation with
+a file input. File inputs are declared in project code only. Over MCP an agent can neither
+author one nor read its binding as a dataset, unless `elbi.yaml` also lists that name
+under `datasets:`.
 
 ## Parameters
 

@@ -25,7 +25,7 @@ import yaml
 
 from . import versioning
 from .compute import ComputeBackend
-from .data import Table, load_table
+from .data import FileInput, Table, load_table
 from .errors import ConfigError, DataBindingError
 from .sandbox import ComputeProfileError, ComputeProfiles
 
@@ -382,6 +382,33 @@ class DataBindings:
             candidate = (base_dir / candidate).resolve()
         return candidate
 
+    def file_input(self, name: str, base_dir: Path) -> FileInput:
+        """Resolve a file input's binding to a handle carrying its content hash.
+
+        Raises:
+            DataBindingError: if the input is unbound, bound to a SQL source, bound to
+                a path that does not exist, or anything under it cannot be read.
+        """
+        if not isinstance(self.bindings.get(name), str):
+            bound = name in self.bindings
+            problem = "is bound to a SQL source" if bound else "has no local binding"
+            raise DataBindingError(
+                f"file input {name!r} {problem}; bind it to a file or directory "
+                f"path in {DEV_BINDINGS_FILENAME}"
+            )
+        path = self.resolve(name, base_dir)
+        if not path.exists():
+            raise DataBindingError(
+                f"file input {name!r} is bound to {path}, which does not exist"
+            )
+        try:
+            sha256 = versioning.hash_path(path)
+        except OSError as exc:
+            raise DataBindingError(
+                f"file input {name!r} cannot be read: {exc}"
+            ) from exc
+        return FileInput(path=path, sha256=sha256)
+
     def load_dataset(self, dataset: str, base_dir: Path) -> Table:
         """Load a dataset into a :class:`~elbi.data.Table`.
 
@@ -443,37 +470,63 @@ class DataBindings:
         return versioning.hash_json(table.rows), table
 
     def wiring_problems(
-        self, dataset_names: Iterable[str], base_dir: Path
+        self,
+        dataset_names: Iterable[str],
+        base_dir: Path,
+        file_names: Iterable[str] = (),
     ) -> tuple[str, ...]:
         """Describe each way these bindings disagree with the declared datasets.
 
-        A declared dataset must be bound, a bound dataset must be declared, and a
-        file-path binding must point at an existing file. An ``env(VAR)`` or SQL
-        binding is checked by name only, so an unset variable is not a problem.
+        A declared dataset and a file input must each be bound, a bound name must be
+        one of the two, and a file-path binding must point at an existing file (or,
+        for a file input, directory). A file input cannot have a SQL binding. An
+        ``env(VAR)`` binding, or a dataset's SQL one, is checked by name only, so an
+        unset variable is not a problem.
 
         Args:
             dataset_names: The datasets declared in the project configuration.
             base_dir: The directory a relative file path is resolved against.
+            file_names: The file inputs the project's derivations read.
 
         Returns:
             One message per problem, empty when the bindings agree. Unbound declared
-            datasets come first in declaration order, then bindings in name order.
+            datasets come first in declaration order, then unbound file inputs and
+            bindings, each in name order.
         """
         declared = tuple(dataset_names)
+        files = frozenset(file_names)
         problems = [
             f"dataset {name!r} is declared in {PROJECT_CONFIG_FILENAME} but has no "
             f"binding in {DEV_BINDINGS_FILENAME}"
             for name in declared
             if name not in self.bindings
         ]
+        problems += [
+            f"file input {name!r} has no binding in {DEV_BINDINGS_FILENAME}"
+            for name in sorted(files)
+            if name not in self.bindings
+        ]
         for name, source in sorted(self.bindings.items()):
-            if name not in declared:
+            if name not in declared and name not in files:
                 problems.append(
                     f"{DEV_BINDINGS_FILENAME} binds {name!r}, which "
                     f"{PROJECT_CONFIG_FILENAME} does not declare"
                 )
-            is_file_path = isinstance(source, str) and not _ENV_REF.match(source)
-            if is_file_path and not self.resolve(name, base_dir).is_file():
+            if not isinstance(source, str):
+                if name in files:
+                    problems.append(
+                        f"file input {name!r} is bound to a SQL source; bind it to a "
+                        "file or directory path"
+                    )
+                continue
+            if _ENV_REF.match(source):
+                continue
+            path = self.resolve(name, base_dir)
+            if name in files and not path.exists():
+                problems.append(
+                    f"file input {name!r} is bound to {source!r}, which does not exist"
+                )
+            elif name not in files and not path.is_file():
                 problems.append(
                     f"dataset {name!r} is bound to {source!r}, which is not an "
                     "existing file"

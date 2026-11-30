@@ -21,7 +21,7 @@ release declares the spec version it implements via `elbi_core.SPEC_VERSION`.
 ```python
 from elbi_core import SPEC_VERSION, is_valid_manifest, validate_manifest
 
-SPEC_VERSION  # -> "1.1"
+SPEC_VERSION  # -> "1.2"
 
 validate_manifest(my_manifest)  # raises SpecValidationError if invalid
 is_valid_manifest(my_manifest)  # -> bool

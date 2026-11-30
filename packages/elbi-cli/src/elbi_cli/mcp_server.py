@@ -98,7 +98,7 @@ from elbi_core import (
 from elbi_core.cache import LocalCacheStore, derivation_tag
 from elbi_core.config import ColumnSpec, DatasetSpec
 from elbi_core.data import Table
-from elbi_core.errors import CertificateError, ElbiError
+from elbi_core.errors import CertificateError, DataBindingError, ElbiError
 from elbi_core.retrieval import CachedEmbedder
 from elbi_core.tracking import CertifiedRun, RunLog, run_from_author
 from elbi_core.tracking.mlflow import emit_run
@@ -409,6 +409,7 @@ def build_server(
     if warehouse_schema is not None:
         _register_warehouse(server, warehouse_schema, warehouse_sample)
     if load_dataset is not None:
+        load_dataset = _datasets_only(load_dataset, registry, dataset_specs)
         _register_describe(server, load_dataset, dataset_specs)
         _register_structure(server, load_dataset, dataset_specs)
         _register_verify(server, load_dataset)
@@ -431,6 +432,7 @@ def build_server(
             run_log,
             load_dataset,
             on_author,
+            dataset_specs=dataset_specs,
         )
     # Last, so it sees every tool this build registered.
     _annotate(server)
@@ -973,6 +975,37 @@ def _register_structure(
         "(verify)."
     )
     server.tool(name="structure_map", description=structure_map.__doc__)(structure_map)
+
+
+def _refuse_file_input(
+    registry: Registry, dataset_specs: tuple[DatasetSpec, ...], name: str
+) -> None:
+    """Refuse an agent's read of a name bound for a derivation's ``File`` input.
+
+    That binding is for project code. An agent reads it only when ``elbi.yaml`` also
+    lists it as a dataset.
+    """
+    if any(spec.name == name for spec in dataset_specs):
+        return
+    if any(f.name == name for d in registry for f in d.file_inputs().values()):
+        raise DataBindingError(
+            f"{name!r} is a file input, not a dataset; list it under `datasets:` in "
+            "elbi.yaml to let an agent read it"
+        )
+
+
+def _datasets_only(
+    load_dataset: Callable[[str], Table],
+    registry: Registry,
+    dataset_specs: tuple[DatasetSpec, ...],
+) -> Callable[[str], Table]:
+    """Wrap the agent's dataset loader so it refuses file inputs."""
+
+    def load(name: str) -> Table:
+        _refuse_file_input(registry, dataset_specs, name)
+        return load_dataset(name)
+
+    return load
 
 
 def _load_or_refuse(load_dataset: Callable[[str], Table], dataset: str) -> Table:
@@ -1928,6 +1961,7 @@ def _register_propose(
     run_log: RunLog | None,
     load_dataset: Callable[[str], Table] | None,
     on_author: Callable[[Derivation, dict[str, Any]], object] | None = None,
+    dataset_specs: tuple[DatasetSpec, ...] = (),
 ) -> None:
     """Register the agent-authoring loop.
 
@@ -1953,6 +1987,8 @@ def _register_propose(
         try:
             serve_contract = _serve_for(format, title)
             dataset_inputs = {key: Dataset(key) for key in inputs or []}
+            for key in dataset_inputs:
+                _refuse_file_input(registry, dataset_specs, key)
             data_contract = DataContract.from_manifest(contract) if contract else None
             outcome = await asyncio.to_thread(
                 lambda: author(

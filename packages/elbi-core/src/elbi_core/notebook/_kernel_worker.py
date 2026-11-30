@@ -389,7 +389,7 @@ def _compute_derivation(target: Any, namespace: dict[str, Any]) -> Any:
     runner coerces it, so a raw return shows, and reaches a downstream, as the artifact
     it would be in production. ``None`` when an input or a parameter cannot be resolved
     without guessing, which the caller reads as "nothing to show" rather than as an
-    error.
+    error. A file input is one such: the notebook has no file bindings.
     """
     from elbi_core import Context
     from elbi_core.artifact import coerce_artifact
@@ -400,6 +400,8 @@ def _compute_derivation(target: Any, namespace: dict[str, Any]) -> Any:
     try:
         params = _resolve_params(target, {})
     except ParamError:
+        return None
+    if target.file_inputs():
         return None
     data = namespace.get("data")
     resolved: dict[str, Any] = {}
