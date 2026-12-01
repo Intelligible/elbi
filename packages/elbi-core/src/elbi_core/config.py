@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,11 +25,11 @@ import yaml
 
 from . import versioning
 from .compute import ComputeBackend
-from .data import Table, load_table
+from .data import FileInput, Table, load_table
 from .errors import ConfigError, DataBindingError
 from .sandbox import ComputeProfileError, ComputeProfiles
 
-PROJECT_FILENAME = "elbi.yaml"
+PROJECT_CONFIG_FILENAME = "elbi.yaml"
 DEV_BINDINGS_FILENAME = "elbi.dev.yaml"
 
 #: File formats a compute engine can scan without loading fully (out of core).
@@ -170,7 +170,7 @@ class ProjectConfig:
     @classmethod
     def load(cls, path: Path) -> ProjectConfig:
         """Load and validate a project config from ``path``."""
-        data = _read_yaml_mapping(path)
+        data = read_yaml_mapping(path)
 
         project = data.get("project")
         if not isinstance(project, str) or not project:
@@ -345,7 +345,7 @@ class DataBindings:
         """Load bindings from ``path``; an absent file yields empty bindings."""
         if not path.exists():
             return cls(bindings={})
-        data = _read_yaml_mapping(path)
+        data = read_yaml_mapping(path)
         raw = data.get("data", {})
         if not isinstance(raw, dict):
             raise ConfigError(f"{path}: 'data' must be a mapping of dataset to source")
@@ -381,6 +381,33 @@ class DataBindings:
         if not candidate.is_absolute():
             candidate = (base_dir / candidate).resolve()
         return candidate
+
+    def file_input(self, name: str, base_dir: Path) -> FileInput:
+        """Resolve a file input's binding to a handle carrying its content hash.
+
+        Raises:
+            DataBindingError: if the input is unbound, bound to a SQL source, bound to
+                a path that does not exist, or anything under it cannot be read.
+        """
+        if not isinstance(self.bindings.get(name), str):
+            bound = name in self.bindings
+            problem = "is bound to a SQL source" if bound else "has no local binding"
+            raise DataBindingError(
+                f"file input {name!r} {problem}; bind it to a file or directory "
+                f"path in {DEV_BINDINGS_FILENAME}"
+            )
+        path = self.resolve(name, base_dir)
+        if not path.exists():
+            raise DataBindingError(
+                f"file input {name!r} is bound to {path}, which does not exist"
+            )
+        try:
+            sha256 = versioning.hash_path(path)
+        except OSError as exc:
+            raise DataBindingError(
+                f"file input {name!r} cannot be read: {exc}"
+            ) from exc
+        return FileInput(path=path, sha256=sha256)
 
     def load_dataset(self, dataset: str, base_dir: Path) -> Table:
         """Load a dataset into a :class:`~elbi.data.Table`.
@@ -442,6 +469,70 @@ class DataBindings:
         table = _run_sql(spec, query=spec.query, table=spec.table)
         return versioning.hash_json(table.rows), table
 
+    def wiring_problems(
+        self,
+        dataset_names: Iterable[str],
+        base_dir: Path,
+        file_names: Iterable[str] = (),
+    ) -> tuple[str, ...]:
+        """Describe each way these bindings disagree with the declared datasets.
+
+        A declared dataset and a file input must each be bound, a bound name must be
+        one of the two, and a file-path binding must point at an existing file (or,
+        for a file input, directory). A file input cannot have a SQL binding. An
+        ``env(VAR)`` binding, or a dataset's SQL one, is checked by name only, so an
+        unset variable is not a problem.
+
+        Args:
+            dataset_names: The datasets declared in the project configuration.
+            base_dir: The directory a relative file path is resolved against.
+            file_names: The file inputs the project's derivations read.
+
+        Returns:
+            One message per problem, empty when the bindings agree. Unbound declared
+            datasets come first in declaration order, then unbound file inputs and
+            bindings, each in name order.
+        """
+        declared = tuple(dataset_names)
+        files = frozenset(file_names)
+        problems = [
+            f"dataset {name!r} is declared in {PROJECT_CONFIG_FILENAME} but has no "
+            f"binding in {DEV_BINDINGS_FILENAME}"
+            for name in declared
+            if name not in self.bindings
+        ]
+        problems += [
+            f"file input {name!r} has no binding in {DEV_BINDINGS_FILENAME}"
+            for name in sorted(files)
+            if name not in self.bindings
+        ]
+        for name, source in sorted(self.bindings.items()):
+            if name not in declared and name not in files:
+                problems.append(
+                    f"{DEV_BINDINGS_FILENAME} binds {name!r}, which "
+                    f"{PROJECT_CONFIG_FILENAME} does not declare"
+                )
+            if not isinstance(source, str):
+                if name in files:
+                    problems.append(
+                        f"file input {name!r} is bound to a SQL source; bind it to a "
+                        "file or directory path"
+                    )
+                continue
+            if _ENV_REF.match(source):
+                continue
+            path = self.resolve(name, base_dir)
+            if name in files and not path.exists():
+                problems.append(
+                    f"file input {name!r} is bound to {source!r}, which does not exist"
+                )
+            elif name not in files and not path.is_file():
+                problems.append(
+                    f"dataset {name!r} is bound to {source!r}, which is not an "
+                    "existing file"
+                )
+        return tuple(problems)
+
     def _require(self, dataset: str) -> Any:
         if dataset not in self.bindings:
             known = ", ".join(sorted(self.bindings)) or "(none)"
@@ -502,11 +593,24 @@ def _resolve_env(value: str, dataset: str) -> str:
     return resolved
 
 
-def _read_yaml_mapping(path: Path) -> dict[str, Any]:
+def read_yaml_mapping(path: Path) -> dict[str, Any]:
+    """Read a YAML file whose top level is a mapping; an empty file reads as ``{}``.
+
+    Every way the file can fail to load (missing, unreadable, not UTF-8, invalid
+    YAML, not a mapping) raises :class:`ConfigError`, so a command that reports
+    configuration errors reports these too, for every file read through here.
+
+    Raises:
+        ConfigError: if the file cannot be read as a YAML mapping.
+    """
     if not path.exists():
         raise ConfigError(f"configuration file not found: {path}")
     try:
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigError(f"{path}: cannot read: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path}: not valid UTF-8: {exc}") from exc
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path}: invalid YAML: {exc}") from exc
     if loaded is None:

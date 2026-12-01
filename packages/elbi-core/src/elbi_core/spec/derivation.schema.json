@@ -107,11 +107,11 @@
       "required": ["kind", "ref"],
       "properties": {
         "kind": {
-          "description": "Whether this input is a raw dataset, the artifact of another derivation, or a governed semantic model.",
-          "enum": ["dataset", "derivation", "semantic_model"]
+          "description": "Whether this input is a raw dataset, a file or directory, the artifact of another derivation, or a governed semantic model.",
+          "enum": ["dataset", "derivation", "semantic_model", "file"]
         },
         "ref": {
-          "description": "The name of the referenced dataset, derivation, or semantic model.",
+          "description": "The name of the referenced dataset, file, derivation, or semantic model.",
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]*$"
         },

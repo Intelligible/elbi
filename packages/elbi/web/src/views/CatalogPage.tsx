@@ -7,6 +7,7 @@ import {
   Boxes,
   Database,
   FileCheck2,
+  FileText,
   Gauge,
   Layers,
   LayoutDashboard,
@@ -35,6 +36,7 @@ const TYPE_ICON: Record<NodeType, typeof Database> = {
   metric: Gauge,
   monitor: Activity,
   semantic_model: BookMarked,
+  file: FileText,
 }
 
 // Left-to-right layers: sources on the left, consumers on the right, monitors last
@@ -43,6 +45,7 @@ const COLUMN: Record<NodeType, number> = {
   dataset: 0,
   entity: 0,
   semantic_model: 0,
+  file: 0,
   derivation: 1,
   model: 3,
   dashboard: 2,
