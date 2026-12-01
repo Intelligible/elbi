@@ -28,9 +28,15 @@ from .cache import (
 )
 from .config import DataBindings
 from .context import Context
-from .data import Table
+from .data import FileInput, Table
 from .derivation import Derivation
-from .errors import CacheError, CycleError, DerivationError, ParamError
+from .errors import (
+    CacheError,
+    CycleError,
+    DataBindingError,
+    DerivationError,
+    ParamError,
+)
 from .executor import DEFAULT as DEFAULT_EXECUTOR
 from .executor import Executor
 from .param import Param
@@ -141,6 +147,12 @@ class Runner:
         artifact = coerce_artifact(
             self._executor.run(plan.derivation, Context(resolved_inputs, plan.params))
         )
+        for key, handle in plan.files.items():
+            if _changed(handle):
+                raise DataBindingError(
+                    f"file input {key!r} ({handle.path}) changed during the run, so "
+                    "its result was discarded; run it again"
+                )
         output_version = _output_version(artifact, plan.policy, plan.data_version)
 
         if plan.policy.enabled and not fresh:
@@ -174,6 +186,12 @@ class Runner:
             input_versions[f"dataset:{key}"] = version
             dataset_inputs[key] = (dataset.name, preloaded)
 
+        file_inputs: dict[str, FileInput] = {}
+        for key, file in derivation.file_inputs().items():
+            handle = self._bindings.file_input(file.name, self._base_dir)
+            input_versions[f"file:{key}"] = handle.sha256
+            file_inputs[key] = handle
+
         for key, upstream in derivation.derivation_inputs().items():
             artifact, output_version = self._resolve(upstream.name, {}, (*stack, name))
             input_versions[f"derivation:{key}"] = output_version
@@ -203,6 +221,7 @@ class Runner:
                     if preloaded is not None
                     else self._bindings.load_dataset(dataset_name, self._base_dir)
                 )
+            resolved.update(file_inputs)
             resolved.update(upstream_inputs)
             resolved.update(semantic_inputs)
             return resolved
@@ -215,6 +234,7 @@ class Runner:
             input_versions=input_versions,
             policy=policy,
             materialize_inputs=materialize_inputs,
+            files=file_inputs,
         )
 
     def _get(self, data_version: str) -> CachedResult | None:
@@ -253,6 +273,7 @@ class _Plan:
         input_versions: Mapping[str, str],
         policy: CachePolicy,
         materialize_inputs: Callable[[], dict[str, Any]],
+        files: Mapping[str, FileInput],
     ) -> None:
         self.derivation = derivation
         self.params = params
@@ -261,6 +282,15 @@ class _Plan:
         self.input_versions = input_versions
         self.policy = policy
         self.materialize_inputs = materialize_inputs
+        self.files = files
+
+
+def _changed(handle: FileInput) -> bool:
+    """Whether a file input's content differs from what the run was planned on."""
+    try:
+        return versioning.hash_path(handle.path) != handle.sha256
+    except OSError:
+        return True
 
 
 def _code_version(derivation: Derivation) -> str:

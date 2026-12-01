@@ -3,6 +3,15 @@
 This changelog tracks the Open Derivation Spec (ODS) only. It is independent of the SDK and
 CLI changelog at the repository root.
 
+## 1.2 (unreleased)
+
+Adds file and directory inputs.
+
+- New input kind `file`, binding a file or directory the derivation reads as bytes
+  (for example a trained model artifact). Such an input implies no `dependsOn` edge,
+  and runners SHOULD version the derivation by the content of every file it covers.
+  Backward compatible: existing input kinds are unaffected.
+
 ## Dashboard Spec 2.0 (elbi 0.2.0)
 
 Makes the shared metric the one definition of a dashboard number. Breaking.

@@ -44,6 +44,18 @@ class Table:
         return iter(self.rows)
 
 
+@dataclass(frozen=True)
+class FileInput:
+    """A resolved file input: its path and the SHA-256 the derivation is versioned by.
+
+    For a directory, ``sha256`` covers every file under it and ``path`` is the
+    directory; read its files through ``path``.
+    """
+
+    path: Path
+    sha256: str
+
+
 def load_table(path: Path) -> Table:
     """Load a :class:`Table` from a file, dispatching on its suffix.
 

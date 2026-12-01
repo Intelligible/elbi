@@ -17,7 +17,7 @@ import time
 import urllib.request
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -240,6 +240,9 @@ class _WarehouseBindings(DataBindings):
     """Dataset bindings that resolve every name to a warehouse Delta table.
 
     The runner uses these so a derivation's dataset inputs come from the warehouse.
+    File inputs resolve through the inherited ``file_input`` from ``bindings``, the
+    project's own ``elbi.dev.yaml`` (re-read on each project reload), as they do for
+    :class:`_RequestBindings`.
     ``version`` returns the stored ingest version when present (a zero-read cache
     check that changes when a source is re-synced), otherwise a content hash of the
     rows, so the derivation cache invalidates exactly when the data changes.
@@ -521,6 +524,14 @@ def build(
 
     _sync_repo_derivations()
 
+    # Derivations resolve dataset inputs from the warehouse through these bindings, so
+    # metrics, the feature store, dashboards, and orchestration read the warehouse too.
+    warehouse_bindings = _WarehouseBindings(
+        bindings=DataBindings.load(project.bindings_path).bindings,
+        warehouse=warehouse_service,
+        fingerprint=ingest_version,
+    )
+
     def _reload_project() -> dict[str, Any]:
         """Re-read the project from disk: derivation source files and source data.
 
@@ -531,6 +542,11 @@ def build(
         """
         from elbi_cli.project import reload_file_derivations
 
+        nonlocal warehouse_bindings
+        warehouse_bindings = replace(
+            warehouse_bindings,
+            bindings=DataBindings.load(project.bindings_path).bindings,
+        )
         derivations = reload_file_derivations(project)
         _sync_repo_derivations()
         _ensure_declared_sources()
@@ -611,13 +627,6 @@ def build(
         # stop event is on app.state so an embedder or a test can end it deliberately.
         threading.Thread(target=loop, name="project-revision", daemon=True).start()
         app.state.stop_project_revision_watch = stop.set
-
-    # Derivations resolve dataset inputs from the warehouse through these bindings, so
-    # metrics, the feature store, dashboards, and orchestration read the warehouse too.
-    warehouse_bindings = _WarehouseBindings(
-        warehouse=warehouse_service,
-        fingerprint=ingest_version,
-    )
 
     def make_runner(bindings: DataBindings | None = None) -> Runner:
         """A runner whose dataset inputs come from the warehouse."""
@@ -893,7 +902,10 @@ def build(
         }
         runner = Runner(
             project.registry,
-            bindings=_RequestBindings(tables=dict.fromkeys(dataset_names, rows)),
+            bindings=_RequestBindings(
+                bindings=warehouse_bindings.bindings,
+                tables=dict.fromkeys(dataset_names, rows),
+            ),
             base_dir=project.base_dir,
             executor=RoutingExecutor(
                 # Sized by the default profile, so agent-written code is bounded by the

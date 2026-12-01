@@ -75,7 +75,13 @@ def validate(
         arrow(f"wiring check skipped: no {DEV_BINDINGS_FILENAME} found")
     else:
         wiring_problems = bindings.wiring_problems(
-            project.config.dataset_names, project.base_dir
+            project.config.dataset_names,
+            project.base_dir,
+            file_names={
+                file.name
+                for derivation in project.registry
+                for file in derivation.file_inputs().values()
+            },
         )
         for problem in wiring_problems:
             fail(problem)

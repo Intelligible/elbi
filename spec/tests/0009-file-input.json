@@ -1,0 +1,22 @@
+{
+  "description": "An input of kind 'file' is valid, and implies no dependsOn edge.",
+  "data": {
+    "specVersion": "1.2",
+    "kind": "Derivation",
+    "name": "churn_scores",
+    "inputs": {
+      "model": {
+        "kind": "file",
+        "ref": "churn_model"
+      },
+      "customers": {
+        "kind": "dataset",
+        "ref": "customers"
+      }
+    },
+    "serve": {
+      "format": "table"
+    }
+  },
+  "valid": true
+}

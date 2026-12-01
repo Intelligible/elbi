@@ -7,6 +7,7 @@ import copy
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mcp.server import MCPServer
 
 from elbi_cli.authored import AuthoredStore
@@ -23,6 +24,7 @@ from elbi_core import (
     Context,
     Dataset,
     Derivation,
+    File,
     Registry,
     RoutingExecutor,
     Runner,
@@ -233,6 +235,120 @@ def test_call_parameterized_tool_filters_by_arg(tmp_path: Path) -> None:
     text = _tool_text(out)
     assert "98001" in text
     assert "98002" not in text
+
+
+def test_call_tool_reads_a_file_input_in_process(tmp_path: Path) -> None:
+    (tmp_path / "model.txt").write_text("v1", encoding="utf-8")
+    registry = Registry()
+
+    @derivation(inputs={"model": File("model")}, serve=serve.text(), registry=registry)
+    def model_text(ctx: Context) -> Artifact:
+        return Artifact.text(ctx.input("model").path.read_text())
+
+    bindings = DataBindings(bindings={"model": "model.txt"})
+    server = build_server(
+        registry,
+        lambda: Runner(
+            registry,
+            bindings=bindings,
+            base_dir=tmp_path,
+            executor=RoutingExecutor(sandbox=SubprocessExecutor()),
+        ),
+    )
+
+    assert _tool_text(asyncio.run(server.call_tool("run_model_text", {}))) == "v1"
+
+
+def _registry_with_a_file_input() -> Registry:
+    # Project code declares the file input; an agent has no way to.
+    registry = Registry()
+
+    @derivation(inputs={"t": File("thresholds")}, registry=registry)
+    def uses_thresholds(ctx: Context) -> Artifact:
+        return Artifact.text(ctx.input("t").sha256)
+
+    return registry
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("profile_dataset", {"dataset": "thresholds"}),
+        ("describe_dataset", {"name": "thresholds"}),
+        ("structure_map", {"name": "thresholds"}),
+    ],
+)
+def test_an_agent_cannot_read_a_file_input_as_a_dataset(
+    tool: str, args: dict[str, str]
+) -> None:
+    from mcp.shared.exceptions import MCPError
+    from mcp.types import INVALID_PARAMS
+
+    from elbi_core.data import Table
+
+    # The loader reads any bound name, as DataBindings does for a parseable file, so
+    # only the server can refuse it.
+    loaded: list[str] = []
+
+    def load(name: str) -> Table:
+        loaded.append(name)
+        return Table(rows=[{"threshold": 0.7}])
+
+    registry = _registry_with_a_file_input()
+    server = build_server(
+        registry, lambda: Runner(registry), load_dataset=load, enable_propose=True
+    )
+    with pytest.raises(MCPError) as raised:
+        asyncio.run(server.call_tool(tool, args))
+
+    assert raised.value.error.code == INVALID_PARAMS
+    assert "'thresholds' is a file input, not a dataset" in raised.value.error.message
+    assert loaded == []
+
+
+def test_an_agent_cannot_propose_a_derivation_over_a_file_input(
+    tmp_path: Path,
+) -> None:
+    # Without the refusal this proposal was certified and served the file's rows.
+    (tmp_path / "thresholds.csv").write_text("threshold\n0.7\n", encoding="utf-8")
+    bindings = DataBindings(bindings={"thresholds": "thresholds.csv"})
+    registry = _registry_with_a_file_input()
+    server = build_server(
+        registry,
+        lambda: Runner(
+            registry,
+            bindings=bindings,
+            base_dir=tmp_path,
+            executor=RoutingExecutor(sandbox=SubprocessExecutor()),
+        ),
+        enable_propose=True,
+    )
+    args = {
+        "name": "peek",
+        "source": "def peek(ctx):\n    return list(ctx.input('thresholds').rows)\n",
+        "inputs": ["thresholds"],
+    }
+    out = _tool_text(asyncio.run(server.call_tool("propose_derivation", args)))
+
+    assert "rejected" in out and "'thresholds' is a file input" in out
+    assert "run_peek" not in {t.name for t in asyncio.run(server.list_tools())}
+
+
+def test_a_file_input_listed_in_elbi_yaml_is_readable_as_a_dataset() -> None:
+    from elbi_core.data import Table
+
+    registry = _registry_with_a_file_input()
+    server = build_server(
+        registry,
+        lambda: Runner(registry),
+        load_dataset=lambda name: Table(rows=[{"threshold": 0.7}]),
+        dataset_specs=(DatasetSpec(name="thresholds"),),
+    )
+    out = _tool_text(
+        asyncio.run(server.call_tool("profile_dataset", {"dataset": "thresholds"}))
+    )
+
+    assert '"dataset": "thresholds"' in out
 
 
 def _routing_runner(registry: Registry) -> Runner:
