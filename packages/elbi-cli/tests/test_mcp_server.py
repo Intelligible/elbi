@@ -1811,3 +1811,31 @@ def test_sample_rows_bounds_the_row_count_it_asks_for() -> None:
     assert "1 warehouse table(s):" in _tool_text(
         asyncio.run(schema_only.call_tool("describe_warehouse", {}))
     )
+
+
+def test_verify_extrapolation_takes_levels_and_ranges_through_mcp() -> None:
+    from elbi_core.data import Table
+
+    # every level holds every tenure 0..39 once (3 and 40 are coprime)
+    levels = ["month_to_month", "one_year", "two_year"]
+    table = Table(
+        rows=[{"contract": levels[i % 3], "tenure": str(i % 40)} for i in range(120)]
+    )
+    registry = Registry()
+    server = build_server(
+        registry, lambda: Runner(registry), load_dataset=lambda name: table
+    )
+
+    def check(args: dict[str, Any]) -> str:
+        args = {"dataset": "d", "features": ["contract", "tenure"], **args}
+        return _tool_text(asyncio.run(server.call_tool("verify_extrapolation", args)))
+
+    unseen = check({"query": {"contract": "three_year", "tenure": 20}})
+    assert "**UNSOUND**" in unseen and "three_year" in unseen
+    supplied = check(
+        {
+            "query": {"contract": "one_year", "tenure": 41},
+            "ranges": {"contract": levels, "tenure": [0, 72]},
+        }
+    )
+    assert "**SOUND**" in supplied and "supplied ranges" in supplied
