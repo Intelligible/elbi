@@ -16,7 +16,7 @@ import json
 import sys
 import textwrap
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -61,6 +61,34 @@ def hash_file(path: Path) -> str:
         while chunk := handle.read(_CHUNK):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _files(directory: Path, ancestors: frozenset[Path] = frozenset()) -> Iterator[Path]:
+    """Every file under ``directory``, following directory symlinks but not cycles."""
+    real = directory.resolve()
+    if real in ancestors:
+        return
+    for child in directory.iterdir():
+        if child.is_dir():
+            yield from _files(child, ancestors | {real})
+        elif child.is_file() or child.is_symlink():
+            yield child  # a dangling symlink fails when stat-ed, naming itself
+
+
+def hash_path(path: Path) -> str:
+    """SHA-256 of a file, or of a directory's sorted (relative path, file hash) pairs.
+
+    Sorting makes a directory's hash independent of walk order, and pairing each hash
+    with its path makes it change on a rename as well as on an edit, add or remove.
+    """
+    if not path.is_dir():
+        return hash_file(path)
+    return hash_json(
+        sorted(
+            (child.relative_to(path).as_posix(), hash_file(child))
+            for child in _files(path)
+        )
+    )
 
 
 def code_version(fn: Callable[..., Any]) -> str:
@@ -396,3 +424,10 @@ def derivation_version(
     """
     ordered = [f"{name}={version}" for name, version in sorted(input_versions.items())]
     return compose(code, params, *ordered)
+
+
+def inputs_version(input_versions: Mapping[str, str]) -> str:
+    """Hash of the input versions alone, so it moves with data, not code or params."""
+    return compose(
+        *(f"{name}={version}" for name, version in sorted(input_versions.items()))
+    )

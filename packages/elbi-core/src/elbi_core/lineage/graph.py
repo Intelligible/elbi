@@ -30,6 +30,7 @@ NODE_TYPES = (
     "metric",
     "monitor",
     "semantic_model",
+    "file",
 )
 
 
@@ -215,6 +216,8 @@ def from_registry(
         target = node_id("derivation", derivation.name)
         for dataset in derivation.dataset_inputs().values():
             graph.add_edge(node_id("dataset", dataset.name), target, "consumes")
+        for file in derivation.file_inputs().values():
+            graph.add_edge(node_id("file", file.name), target, "consumes")
         for upstream in derivation.derivation_inputs().values():
             graph.add_edge(node_id("derivation", upstream.name), target, "consumes")
         for model in derivation.semantic_model_inputs().values():

@@ -7,6 +7,7 @@ import copy
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mcp.server import MCPServer
 
 from elbi_cli.authored import AuthoredStore
@@ -23,6 +24,7 @@ from elbi_core import (
     Context,
     Dataset,
     Derivation,
+    File,
     Registry,
     RoutingExecutor,
     Runner,
@@ -233,6 +235,120 @@ def test_call_parameterized_tool_filters_by_arg(tmp_path: Path) -> None:
     text = _tool_text(out)
     assert "98001" in text
     assert "98002" not in text
+
+
+def test_call_tool_reads_a_file_input_in_process(tmp_path: Path) -> None:
+    (tmp_path / "model.txt").write_text("v1", encoding="utf-8")
+    registry = Registry()
+
+    @derivation(inputs={"model": File("model")}, serve=serve.text(), registry=registry)
+    def model_text(ctx: Context) -> Artifact:
+        return Artifact.text(ctx.input("model").path.read_text())
+
+    bindings = DataBindings(bindings={"model": "model.txt"})
+    server = build_server(
+        registry,
+        lambda: Runner(
+            registry,
+            bindings=bindings,
+            base_dir=tmp_path,
+            executor=RoutingExecutor(sandbox=SubprocessExecutor()),
+        ),
+    )
+
+    assert _tool_text(asyncio.run(server.call_tool("run_model_text", {}))) == "v1"
+
+
+def _registry_with_a_file_input() -> Registry:
+    # Project code declares the file input; an agent has no way to.
+    registry = Registry()
+
+    @derivation(inputs={"t": File("thresholds")}, registry=registry)
+    def uses_thresholds(ctx: Context) -> Artifact:
+        return Artifact.text(ctx.input("t").sha256)
+
+    return registry
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("profile_dataset", {"dataset": "thresholds"}),
+        ("describe_dataset", {"name": "thresholds"}),
+        ("structure_map", {"name": "thresholds"}),
+    ],
+)
+def test_an_agent_cannot_read_a_file_input_as_a_dataset(
+    tool: str, args: dict[str, str]
+) -> None:
+    from mcp.shared.exceptions import MCPError
+    from mcp.types import INVALID_PARAMS
+
+    from elbi_core.data import Table
+
+    # The loader reads any bound name, as DataBindings does for a parseable file, so
+    # only the server can refuse it.
+    loaded: list[str] = []
+
+    def load(name: str) -> Table:
+        loaded.append(name)
+        return Table(rows=[{"threshold": 0.7}])
+
+    registry = _registry_with_a_file_input()
+    server = build_server(
+        registry, lambda: Runner(registry), load_dataset=load, enable_propose=True
+    )
+    with pytest.raises(MCPError) as raised:
+        asyncio.run(server.call_tool(tool, args))
+
+    assert raised.value.error.code == INVALID_PARAMS
+    assert "'thresholds' is a file input, not a dataset" in raised.value.error.message
+    assert loaded == []
+
+
+def test_an_agent_cannot_propose_a_derivation_over_a_file_input(
+    tmp_path: Path,
+) -> None:
+    # Without the refusal this proposal was certified and served the file's rows.
+    (tmp_path / "thresholds.csv").write_text("threshold\n0.7\n", encoding="utf-8")
+    bindings = DataBindings(bindings={"thresholds": "thresholds.csv"})
+    registry = _registry_with_a_file_input()
+    server = build_server(
+        registry,
+        lambda: Runner(
+            registry,
+            bindings=bindings,
+            base_dir=tmp_path,
+            executor=RoutingExecutor(sandbox=SubprocessExecutor()),
+        ),
+        enable_propose=True,
+    )
+    args = {
+        "name": "peek",
+        "source": "def peek(ctx):\n    return list(ctx.input('thresholds').rows)\n",
+        "inputs": ["thresholds"],
+    }
+    out = _tool_text(asyncio.run(server.call_tool("propose_derivation", args)))
+
+    assert "rejected" in out and "'thresholds' is a file input" in out
+    assert "run_peek" not in {t.name for t in asyncio.run(server.list_tools())}
+
+
+def test_a_file_input_listed_in_elbi_yaml_is_readable_as_a_dataset() -> None:
+    from elbi_core.data import Table
+
+    registry = _registry_with_a_file_input()
+    server = build_server(
+        registry,
+        lambda: Runner(registry),
+        load_dataset=lambda name: Table(rows=[{"threshold": 0.7}]),
+        dataset_specs=(DatasetSpec(name="thresholds"),),
+    )
+    out = _tool_text(
+        asyncio.run(server.call_tool("profile_dataset", {"dataset": "thresholds"}))
+    )
+
+    assert '"dataset": "thresholds"' in out
 
 
 def _routing_runner(registry: Registry) -> Runner:
@@ -495,6 +611,78 @@ def test_verify_analysis_through_mcp() -> None:
     )
     assert "UNSOUND" in out_conf
     assert "'z'" in out_conf  # the confounder is named
+
+
+def _plan_rows() -> list[dict[str, str]]:
+    # Source: the reproduction in GitHub issue 210, with cells as a CSV delivers them.
+    import random
+
+    rng = random.Random(7)
+    rows = []
+    for i in range(300):
+        if i < 150:
+            discount = rng.uniform(15, 30)
+            spend = 900 - 2 * discount + rng.uniform(-60, 60)
+            plan = "enterprise"
+        else:
+            discount = rng.uniform(0, 12)
+            spend = 300 + rng.uniform(-60, 60)
+            plan = "team"
+        rows.append({"plan": plan, "discount": str(discount), "spend": str(spend)})
+    return rows
+
+
+def test_verify_analysis_names_a_text_confounder_over_mcp() -> None:
+    from elbi_core.data import Table
+
+    table = Table(rows=_plan_rows())
+    registry = Registry()
+    server = build_server(
+        registry, lambda: Runner(registry), load_dataset=lambda name: table
+    )
+
+    def verify(**extra: Any) -> str:
+        args = {"dataset": "plans", "x": "discount", "y": "spend", **extra}
+        return _tool_text(asyncio.run(server.call_tool("verify_analysis", args)))
+
+    out = verify()
+    assert "UNSOUND" in out and "'plan'" in out
+    assert "SOUND" not in verify(controls=["plan"]).replace("UNSOUND", "")
+    out = verify(controls=["plann"])
+    assert "INCONCLUSIVE" in out and "'plann'" in out
+
+
+def test_propose_holds_the_reported_claim(tmp_path: Path) -> None:
+    # Source: GitHub issue 210 reports this claim was certified over these rows.
+    import csv
+
+    rows = _plan_rows()
+    with (tmp_path / "plans.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    registry = Registry()
+    bindings = DataBindings(bindings={"d": "plans.csv"})
+    server = build_server(
+        registry,
+        lambda: Runner(
+            registry,
+            executor=RoutingExecutor(sandbox=SubprocessExecutor()),
+            bindings=bindings,
+            base_dir=tmp_path,
+        ),
+        load_dataset=lambda name: bindings.load_dataset(name, tmp_path),
+        enable_propose=True,
+    )
+    args = {
+        "name": "eff",
+        "source": "def eff(ctx):\n    return list(ctx.input('d').rows)\n",
+        "inputs": ["d"],
+        "claim": {"x": "discount", "y": "spend"},
+    }
+    out = _tool_text(asyncio.run(server.call_tool("propose_derivation", args)))
+    assert "did not pass verification" in out and "held" in out
+    assert "run_eff" not in {t.name for t in asyncio.run(server.list_tools())}
 
 
 def test_describe_dataset_lists_and_describes() -> None:
@@ -1250,6 +1438,8 @@ def test_search_components_tool_returns_matches_with_provenance() -> None:
     matches = out.structured_content["components"]
     assert matches[0]["provenance"]["derivation"] == "facts"
     assert matches[0]["provenance"]["derivation_version"]
+    assert matches[0]["provenance"]["inputs_version"]
+    assert matches[0]["provenance"]["computed_at"].endswith("Z")
 
 
 def test_search_components_tool_ignores_non_components_derivations() -> None:
@@ -1737,3 +1927,31 @@ def test_sample_rows_bounds_the_row_count_it_asks_for() -> None:
     assert "1 warehouse table(s):" in _tool_text(
         asyncio.run(schema_only.call_tool("describe_warehouse", {}))
     )
+
+
+def test_verify_extrapolation_takes_levels_and_ranges_through_mcp() -> None:
+    from elbi_core.data import Table
+
+    # every level holds every tenure 0..39 once (3 and 40 are coprime)
+    levels = ["month_to_month", "one_year", "two_year"]
+    table = Table(
+        rows=[{"contract": levels[i % 3], "tenure": str(i % 40)} for i in range(120)]
+    )
+    registry = Registry()
+    server = build_server(
+        registry, lambda: Runner(registry), load_dataset=lambda name: table
+    )
+
+    def check(args: dict[str, Any]) -> str:
+        args = {"dataset": "d", "features": ["contract", "tenure"], **args}
+        return _tool_text(asyncio.run(server.call_tool("verify_extrapolation", args)))
+
+    unseen = check({"query": {"contract": "three_year", "tenure": 20}})
+    assert "**UNSOUND**" in unseen and "three_year" in unseen
+    supplied = check(
+        {
+            "query": {"contract": "one_year", "tenure": 41},
+            "ranges": {"contract": levels, "tenure": [0, 72]},
+        }
+    )
+    assert "**SOUND**" in supplied and "supplied ranges" in supplied

@@ -17,7 +17,7 @@ import time
 import urllib.request
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -92,6 +92,7 @@ from .search.sources import Sources
 from .titles import llm_title
 from .warehouse import storage
 from .warehouse.service import WarehouseError, WarehouseService, warehouse_available
+from .wire import MonitorColumn as WireMonitorColumn
 
 logger = logging.getLogger("elbi")
 
@@ -173,8 +174,25 @@ def _aggregate_values(agg: str, values: list[float]) -> float:
     return sum(values)
 
 
+def _output_columns(rows: list[dict[str, Any]]) -> list[WireMonitorColumn]:
+    """The columns of a derivation's rows, in first-seen order, and which are numeric.
+
+    A column is numeric when every value it holds is a number, so a monitor can
+    aggregate it; one that is always null is offered as numeric rather than hidden.
+    """
+    numeric: dict[str, bool] = {}
+    for row in rows:
+        for column, value in row.items():
+            numeric.setdefault(column, True)
+            if value is not None and not isinstance(value, (int, float)):
+                numeric[column] = False
+    return [WireMonitorColumn(name=c, numeric=n) for c, n in numeric.items()]
+
+
 def _breach_keys(rows: list[dict[str, Any]], column: str, key: str) -> tuple[str, ...]:
     """The ``key`` of every row whose ``column`` is positive: a keyed monitor's breach.
+
+    A row with no key is the empty string, so it cannot collide with a real key.
 
     Raises:
         ModelError: if there are rows and none has ``key``, which only a misnamed key
@@ -185,7 +203,7 @@ def _breach_keys(rows: list[dict[str, Any]], column: str, key: str) -> tuple[str
     return tuple(
         sorted(
             {
-                "(blank)" if r.get(key) in (None, "") else str(r[key])
+                "" if r.get(key) in (None, "") else str(r[key])
                 for r in rows
                 if isinstance(r.get(column), (int, float)) and r[column] > 0
             }
@@ -222,6 +240,9 @@ class _WarehouseBindings(DataBindings):
     """Dataset bindings that resolve every name to a warehouse Delta table.
 
     The runner uses these so a derivation's dataset inputs come from the warehouse.
+    File inputs resolve through the inherited ``file_input`` from ``bindings``, the
+    project's own ``elbi.dev.yaml`` (re-read on each project reload), as they do for
+    :class:`_RequestBindings`.
     ``version`` returns the stored ingest version when present (a zero-read cache
     check that changes when a source is re-synced), otherwise a content hash of the
     rows, so the derivation cache invalidates exactly when the data changes.
@@ -345,6 +366,23 @@ def build(
         except WarehouseError as exc:
             return {"error": str(exc)}
         return {"columns": columns, "rows": rows, "truncated": truncated}
+
+    def notebook_run(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        # Runs through the Runner, not ``Serving``, whose stale-value refresh needs an
+        # event loop this kernel thread lacks, and returns the full value rather than
+        # the serve contract's ``max_rows`` cut.
+        try:
+            derivation = project.registry.get(name)
+            if not derivation.is_served:
+                return {
+                    "error": f"derivation {name!r} is internal (no serve contract) and "
+                    "cannot be run from a notebook"
+                }
+            if not derivation.is_certified:
+                return {"error": f"derivation {name!r} is not certified"}
+            return {"value": make_runner().run(name, params).value}
+        except ElbiError as exc:
+            return {"error": str(exc)}
 
     def load_datasets() -> dict[str, Rows]:
         """Every warehouse table as name→rows (the chat/notebooks/models namespace)."""
@@ -486,6 +524,14 @@ def build(
 
     _sync_repo_derivations()
 
+    # Derivations resolve dataset inputs from the warehouse through these bindings, so
+    # metrics, the feature store, dashboards, and orchestration read the warehouse too.
+    warehouse_bindings = _WarehouseBindings(
+        bindings=DataBindings.load(project.bindings_path).bindings,
+        warehouse=warehouse_service,
+        fingerprint=ingest_version,
+    )
+
     def _reload_project() -> dict[str, Any]:
         """Re-read the project from disk: derivation source files and source data.
 
@@ -496,6 +542,11 @@ def build(
         """
         from elbi_cli.project import reload_file_derivations
 
+        nonlocal warehouse_bindings
+        warehouse_bindings = replace(
+            warehouse_bindings,
+            bindings=DataBindings.load(project.bindings_path).bindings,
+        )
         derivations = reload_file_derivations(project)
         _sync_repo_derivations()
         _ensure_declared_sources()
@@ -576,13 +627,6 @@ def build(
         # stop event is on app.state so an embedder or a test can end it deliberately.
         threading.Thread(target=loop, name="project-revision", daemon=True).start()
         app.state.stop_project_revision_watch = stop.set
-
-    # Derivations resolve dataset inputs from the warehouse through these bindings, so
-    # metrics, the feature store, dashboards, and orchestration read the warehouse too.
-    warehouse_bindings = _WarehouseBindings(
-        warehouse=warehouse_service,
-        fingerprint=ingest_version,
-    )
 
     def make_runner(bindings: DataBindings | None = None) -> Runner:
         """A runner whose dataset inputs come from the warehouse."""
@@ -839,9 +883,7 @@ def build(
         artifact = make_runner().run(name)
         value = artifact.value
         if not (isinstance(value, list) and value and isinstance(value[0], dict)):
-            raise ModelError(
-                f"derivation {name!r} does not produce tabular rows to train on"
-            )
+            raise ModelError(f"derivation {name!r} does not produce a table of rows")
         return list(value)
 
     def apply_derivation(name: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -860,7 +902,10 @@ def build(
         }
         runner = Runner(
             project.registry,
-            bindings=_RequestBindings(tables=dict.fromkeys(dataset_names, rows)),
+            bindings=_RequestBindings(
+                bindings=warehouse_bindings.bindings,
+                tables=dict.fromkeys(dataset_names, rows),
+            ),
             base_dir=project.base_dir,
             executor=RoutingExecutor(
                 # Sized by the default profile, so agent-written code is bounded by the
@@ -1121,6 +1166,9 @@ def build(
             return value
         return Reading(value, _breach_keys(rows, column, key))
 
+    def read_monitor_columns(name: str) -> list[WireMonitorColumn]:
+        return _output_columns(load_derivation_rows(name))
+
     def monitor_source_certified(kind: str, target: str) -> bool:
         """Whether a monitor's target is a certified metric or derivation."""
         if kind == "metric":
@@ -1131,6 +1179,7 @@ def build(
         store=store,
         read_value=read_monitor_value,
         source_certified=monitor_source_certified,
+        read_columns=read_monitor_columns,
         # In-app notification, then webhook + audit.
         on_alert=monitor_alert_handler(store),
     )
@@ -1200,6 +1249,7 @@ def build(
         # nothing and a table only crosses when a cell asks for it.
         dataset_names=warehouse_tables,
         query_resolver=notebook_query,
+        run_resolver=notebook_run,
         profiles=compute_profiles,
         credentials=credential_vendor(),
         # Read per kernel start, so setting it needs no restart.

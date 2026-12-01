@@ -28,6 +28,7 @@ from typing import Any, Protocol
 
 from mcp.server import MCPServer, NotificationOptions
 from mcp.server.mcpserver import Context as McpContext
+from mcp.server.mcpserver.exceptions import ResourceError
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
     INVALID_PARAMS,
@@ -101,7 +102,7 @@ from elbi_core.citations import check as check_citations
 from elbi_core.citations import extract_citations
 from elbi_core.config import ColumnSpec, DatasetSpec
 from elbi_core.data import Table
-from elbi_core.errors import CertificateError, ElbiError
+from elbi_core.errors import CertificateError, DataBindingError, ElbiError
 from elbi_core.retrieval import CachedEmbedder
 from elbi_core.tracking import CertifiedRun, RunLog, run_from_author
 from elbi_core.tracking.mlflow import emit_run
@@ -414,6 +415,7 @@ def build_server(
     if warehouse_schema is not None:
         _register_warehouse(server, warehouse_schema, warehouse_sample)
     if load_dataset is not None:
+        load_dataset = _datasets_only(load_dataset, registry, dataset_specs)
         _register_describe(server, load_dataset, dataset_specs)
         _register_structure(server, load_dataset, dataset_specs)
         _register_verify(server, load_dataset)
@@ -436,6 +438,7 @@ def build_server(
             run_log,
             load_dataset,
             on_author,
+            dataset_specs=dataset_specs,
         )
     # Last, so it sees every tool this build registered.
     _annotate(server)
@@ -487,6 +490,16 @@ async def _notify_tools_changed(ctx: McpContext[Any, Any]) -> None:
         )
 
 
+async def _serve_or_refuse(
+    serving: Serving, name: str, params: dict[str, Any] | None = None
+) -> ServeOutcome:
+    """The SDK forwards only a ``ResourceError``'s text, from a tool or a resource."""
+    try:
+        return await serving.serve(name, params)
+    except ElbiError as exc:
+        raise ResourceError(str(exc)) from exc
+
+
 def _register(
     server: MCPServer,
     derivation: Derivation,
@@ -512,7 +525,7 @@ def _register(
 
     async def read() -> str:
         # A resource read returns the full rendering, not the trimmed preview.
-        return (await serving.serve(name)).text
+        return (await _serve_or_refuse(serving, name)).text
 
     read.__name__ = name
     read.__doc__ = description
@@ -528,7 +541,9 @@ def _register(
     )(read)
 
     async def run() -> CallToolResult:
-        return _tool_result(await serving.serve(name), name, attestation, certificate)
+        return _tool_result(
+            await _serve_or_refuse(serving, name), name, attestation, certificate
+        )
 
     run.__name__ = tool_name(name)
     run.__doc__ = f"Run the {name} derivation and return its served output."
@@ -546,7 +561,10 @@ def _build_param_tool(
 
     async def run(**kwargs: Any) -> CallToolResult:
         return _tool_result(
-            await serving.serve(name, kwargs), name, attestation, certificate
+            await _serve_or_refuse(serving, name, kwargs),
+            name,
+            attestation,
+            certificate,
         )
 
     signature_params: list[inspect.Parameter] = []
@@ -980,6 +998,37 @@ def _register_structure(
     server.tool(name="structure_map", description=structure_map.__doc__)(structure_map)
 
 
+def _refuse_file_input(
+    registry: Registry, dataset_specs: tuple[DatasetSpec, ...], name: str
+) -> None:
+    """Refuse an agent's read of a name bound for a derivation's ``File`` input.
+
+    That binding is for project code. An agent reads it only when ``elbi.yaml`` also
+    lists it as a dataset.
+    """
+    if any(spec.name == name for spec in dataset_specs):
+        return
+    if any(f.name == name for d in registry for f in d.file_inputs().values()):
+        raise DataBindingError(
+            f"{name!r} is a file input, not a dataset; list it under `datasets:` in "
+            "elbi.yaml to let an agent read it"
+        )
+
+
+def _datasets_only(
+    load_dataset: Callable[[str], Table],
+    registry: Registry,
+    dataset_specs: tuple[DatasetSpec, ...],
+) -> Callable[[str], Table]:
+    """Wrap the agent's dataset loader so it refuses file inputs."""
+
+    def load(name: str) -> Table:
+        _refuse_file_input(registry, dataset_specs, name)
+        return load_dataset(name)
+
+    return load
+
+
 def _load_or_refuse(load_dataset: Callable[[str], Table], dataset: str) -> Table:
     """Load a dataset, or refuse the call.
 
@@ -1030,7 +1079,10 @@ def _register_verify(server: MCPServer, load_dataset: Callable[[str], Table]) ->
         "created it, fragility under resampling, reliance on outliers, and (given "
         "`negative_controls`, variables x cannot cause) latent confounding. Returns "
         "sound / unsound / inconclusive with the pivotal issue. It does NOT decide "
-        "causal direction (x→y vs y→x); confirm that with domain knowledge."
+        "causal direction (x→y vs y→x); confirm that with domain knowledge. Text "
+        "columns count: one with up to 10 values is tested as a confounder, and a "
+        "text control with up to 50 values is held fixed; a control it cannot use "
+        "makes the report inconclusive and is named in it."
     )
     server.tool(name="verify_analysis", description=verify_analysis.__doc__)(
         verify_analysis
@@ -1248,11 +1300,14 @@ def _register_verify(server: MCPServer, load_dataset: Callable[[str], Table]) ->
     server.tool(name="verify_rdd", description=verify_rdd_tool.__doc__)(verify_rdd_tool)
 
     async def verify_extrapolation_tool(
-        dataset: str, features: list[str], query: dict[str, float]
+        dataset: str,
+        features: list[str],
+        query: dict[str, float | str],
+        ranges: dict[str, list[float | str]] | None = None,
     ) -> str:
         table = _load(dataset)
         report = await asyncio.to_thread(
-            verify_extrapolation, table.rows, features, query
+            verify_extrapolation, table.rows, features, query, ranges=ranges
         )
         return f"Extrapolation check for {query}:\n\n{report.render()}"
 
@@ -1260,8 +1315,12 @@ def _register_verify(server: MCPServer, load_dataset: Callable[[str], Table]) ->
         "Check whether a prediction `query` (a {feature: value} point) lies within the "
         "training support of `features` before trusting the model there: flags a value "
         "outside a feature's observed range, or an unobserved combination "
-        "(Mahalanobis). Returns sound (in support) / unsound (extrapolating) / "
-        "inconclusive."
+        "(Mahalanobis). A string value is a category, flagged when the dataset never "
+        "has that level; the numbers are then checked on the rows at that level. If "
+        "the dataset is only a sample, pass `ranges` ({feature: [low, high]} or "
+        "{feature: [levels]}) to replace its range or levels at every level; the "
+        "combination check still uses its rows. Returns sound (in support) / unsound "
+        "(extrapolating) / inconclusive."
     )
     server.tool(
         name="verify_extrapolation", description=verify_extrapolation_tool.__doc__
@@ -1368,7 +1427,8 @@ def _register_verify(server: MCPServer, load_dataset: Callable[[str], Table]) ->
     verify_correlation_tool.__doc__ = (
         "Verify a linear association between `x` and `y` before you report it: "
         "significance, reliance on outliers, and whether an observed covariate "
-        "explains it away. Always caveats that correlation is not causation."
+        "explains it away, text columns with up to 10 values included. Always caveats "
+        "that correlation is not causation."
     )
     server.tool(name="verify_correlation", description=verify_correlation_tool.__doc__)(
         verify_correlation_tool
@@ -1401,7 +1461,9 @@ def _register_verify(server: MCPServer, load_dataset: Callable[[str], Table]) ->
         "Verify an OLS regression coefficient (the slope of `x` on `y`, holding "
         "`controls`) before you report it: multicollinearity (VIF), heteroskedastic "
         "errors re-tested with robust standard errors, influential points, and "
-        "functional-form misspecification. Returns sound / unsound / inconclusive."
+        "functional-form misspecification. Returns sound / unsound / inconclusive. "
+        "A text control is held fixed as 0/1 columns, one it cannot use makes the "
+        "report inconclusive and is named in it."
     )
     server.tool(name="verify_regression", description=verify_regression_tool.__doc__)(
         verify_regression_tool
@@ -1542,7 +1604,8 @@ def _register_verify(server: MCPServer, load_dataset: Callable[[str], Table]) ->
         "Verify a logistic-regression odds ratio of `x` on a binary `y`. Catches "
         "separation: when a predictor splits the outcome and the maximum-likelihood "
         "odds ratio is infinite/not identifiable. Returns sound / unsound / "
-        "inconclusive."
+        "inconclusive. A text control is held fixed as 0/1 columns, one it cannot "
+        "use makes the report inconclusive and is named in it."
     )
     server.tool(name="verify_logistic", description=verify_logistic_tool.__doc__)(
         verify_logistic_tool
@@ -2022,6 +2085,7 @@ def _register_propose(
     run_log: RunLog | None,
     load_dataset: Callable[[str], Table] | None,
     on_author: Callable[[Derivation, dict[str, Any]], object] | None = None,
+    dataset_specs: tuple[DatasetSpec, ...] = (),
 ) -> None:
     """Register the agent-authoring loop.
 
@@ -2047,6 +2111,8 @@ def _register_propose(
         try:
             serve_contract = _serve_for(format, title)
             dataset_inputs = {key: Dataset(key) for key in inputs or []}
+            for key in dataset_inputs:
+                _refuse_file_input(registry, dataset_specs, key)
             data_contract = DataContract.from_manifest(contract) if contract else None
             outcome = await asyncio.to_thread(
                 lambda: author(

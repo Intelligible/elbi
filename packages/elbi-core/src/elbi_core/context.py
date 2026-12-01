@@ -2,7 +2,8 @@
 
 A :class:`Context` exposes the derivation's resolved inputs and the parameter
 values the agent supplied. Dataset inputs are resolved to a
-:class:`~elbi.data.Table`; derivation inputs are resolved to the upstream
+:class:`~elbi.data.Table`; file inputs to a :class:`~elbi.data.FileInput` (its path
+and content hash); derivation inputs are resolved to the upstream
 :class:`~elbi.artifact.Artifact`; semantic-model inputs are resolved to the
 :class:`~elbi.semantic_model.SemanticModel` itself.
 """
