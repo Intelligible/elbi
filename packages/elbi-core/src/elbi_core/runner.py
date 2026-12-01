@@ -143,7 +143,7 @@ class Runner:
             if _changed(handle):
                 raise DataBindingError(
                     f"file input {key!r} ({handle.path}) changed during the run, so "
-                    "its result was not cached; run it again"
+                    "its result was discarded; run it again"
                 )
         output_version = _output_version(artifact, plan.policy, plan.data_version)
 

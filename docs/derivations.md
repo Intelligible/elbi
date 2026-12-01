@@ -141,7 +141,8 @@ derivation runs fails that run, which caches nothing; run it again.
 File inputs are read on the machine running the derivation, through that project's
 `elbi.dev.yaml`: in `elbi test`, `elbi mcp`, a `Runner` in Python, and the app
 (`elbi serve`, and `elbi run`, which drives it). The app reads `elbi.dev.yaml` when it
-starts, so restart it after rebinding a path. A notebook preview skips a derivation with
+starts and again on each project reload (`elbi sync`, or a new commit on disk), so
+restart it after rebinding a path by hand. A notebook preview skips a derivation with
 a file input. File inputs are declared in project code only. Over MCP an agent can neither
 author one nor read its binding as a dataset, unless `elbi.yaml` also lists that name
 under `datasets:`.
