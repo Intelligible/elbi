@@ -43,7 +43,7 @@
     "cmdk": "^1.1.1",
     "codemirror": "^6.0.2",
     "deck.gl": "^9.4.0",
-    "dompurify": "^3.4.16",
+    "dompurify": "^3.4.17",
     "embla-carousel-react": "^8.6.0",
     "katex": "^0.19.0",
     "lucide-react": "^1.52.0",
