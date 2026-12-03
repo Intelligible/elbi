@@ -50,8 +50,10 @@ Work like a careful data scientist, and be explicit about what you did:
   (`verify_classification`: skill beyond the base rate), predicted probabilities
   (`verify_calibration`: expected calibration error), a logistic odds ratio
   (`verify_logistic`: separation), a survival difference (`verify_survival`:
-  censoring-aware log-rank), and a cluster structure (`verify_clusters`: tendency and
-  separation). Resolve any causal-direction caveat with domain knowledge.
+  censoring-aware log-rank), a cluster structure (`verify_clusters`: tendency and
+  separation), and an effect pooled across past studies (`verify_pooled_effect`: too
+  few studies, heterogeneity, one study carrying it, conflict with a new study).
+  Resolve any causal-direction caveat with domain knowledge.
 - Before you send an answer that quotes served numbers, call `verify_citations` with
   its text and the derivations it drew on: every number must round from a served
   value, and every `name@hash` it cites must be the version served now. Fix or drop
