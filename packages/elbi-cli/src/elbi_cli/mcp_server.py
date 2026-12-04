@@ -1069,8 +1069,6 @@ def _reconcile_effect(
     disagreement that large is more often a mistake (a sign, a population, a unit) than
     a modelling choice.
     """
-    import json
-
     if estimand not in ("ate", "att", "atc"):
         raise MCPError(INVALID_PARAMS, "estimand must be 'ate', 'att' or 'atc'")
     if (ci_lower is None) != (ci_upper is None):
