@@ -240,6 +240,12 @@ per-derivation run tools:
   it widens where they disagree). For a question that names a method, it only
   checks. An estimate outside every elbi model's range is withheld until the agent
   confirms it. Needs the `ml` extra.
+- **`verify_citations`**: check an answer's numbers before sending it. Each must round
+  from a served value of a derivation it cites (as `name@hash`, or named in
+  `derivations`), and each cited version must be the one served now. Returns
+  **faithful / unfaithful / inconclusive**. The answer `reconcile_effect` returns is
+  not a served value, so its numbers are listed as unsupported; that is expected. See
+  [Checking an answer's numbers](./mcp.md#checking-an-answers-numbers).
 - **`run_code`**: run Python in the sandbox to explore data and prototype a
   computation *before* authoring a derivation. Datasets load as `data['<name>']`
   (row dicts); `print()` to inspect and set a `result` variable to return a value;
@@ -296,6 +302,14 @@ influential points, functional-form misspecification), and `verify_prediction`
 target proxy and rows shared across the split, and reporting the held-out skill it
 measures itself). The guarantee across all of them is the same: a bad claim never
 comes back **sound**.
+
+`verify_pooled_effect` covers a claim the others cannot: an effect pooled across several
+past studies, such as earlier A/B tests of the same change, one row per study with its
+effect and standard error. It is **unsound** when there are too few studies, when
+heterogeneity is considerable and the fixed- and random-effects estimates disagree on
+sign, or when one study carries the result. Given `new_effect` and `new_se`, it also
+flags a new study whose result conflicts with the pooled estimate. Declare the claim as
+`{"effect": ..., "se": ...}` to certify a derivation that pools studies.
 
 ## Structure discovery
 
