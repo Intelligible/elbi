@@ -18,7 +18,7 @@ export function KernelHtml({ markup, className }: { markup: string; className?: 
   useEffect(() => {
     const node = host.current
     if (!node) return
-    node.replaceChildren(DOMPurify.sanitize(markup, { RETURN_DOM_FRAGMENT: true }))
+    node.replaceChildren(DOMPurify.sanitize(markup, { RETURN_DOM_FRAGMENT: true }) ?? "")
     return () => node.replaceChildren()
   }, [markup])
 
