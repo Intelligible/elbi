@@ -16,20 +16,20 @@
 
 elbi saves your agent's analyses, updates them when your data change, and tells the agent what the answer was before.
 
-<p align="center"><img alt="A terminal runs demo.py. A first session computes a 2.83% trim. A new session gets the saved result back. TTD falls 21.9%, and the next call answers 9.23%. Every check passes." src="./docs/assets/demo-fresh-answer.gif" width="720"></p>
+<p align="center"><img alt="A question is asked twice. First session: the return rate on discounted orders is 10.9 percentage points higher. Then 280 more orders are recorded as returns, and nobody mentions it. In a new session, the agent with notes repeats 10.9 points higher. The agent with elbi says 0.85 points lower, and that the answer has changed because the data did." src="./docs/assets/demo-answer-changed.gif" width="860"></p>
 
-**Try it with your coding agent.** Paste this:
+These are quotes from two of our test sessions with Claude Code. The same thing happened in all three pairs of sessions that asked this question. [See the full answers and every result](./docs/evidence.md#compared-with-notes-and-scripts).
+
+**Do you need elbi for this?** For one small file, maybe not. A line in `CLAUDE.md` telling your agent to rerun its script when the data file changes [worked as well or better in our tests](./docs/evidence.md#compared-with-notes-and-scripts). elbi does it without that line, keeps the code next to the result, and shares both with any agent you connect.
+
+**Check it yourself.** Paste this into your coding agent:
 
 ```text
 Clone https://github.com/Intelligible/elbi and run `uv run examples/03_stale_skill/demo.py`.
 Tell me what each step checked, whether it passed, and how the answer changed with the data.
 ```
 
-The demo analyzes a made-up portfolio on real prices, in a temporary folder. It exits with an error if elbi ever returns an answer older than the data. [Read the script](./examples/03_stale_skill/demo.py), or see [what we have tested and what we haven't](./docs/evidence.md).
-
-**What that looks like.** In one of our tests on made-up orders, an agent found that discounted orders were returned more often, by 10.91 percentage points. Then 280 late returns were filled in, and nobody mentioned it. The file had the same number of rows as before. Asked again in a new session, the agent using elbi said discounted orders were now returned slightly *less* often, by 0.85 points, and that the returns data had changed since the first answer.
-
-**Do you need elbi for this?** For one small file, maybe not. A line in `CLAUDE.md` telling your agent to rerun its script when the data file changes [worked as well or better in our tests](./docs/evidence.md#compared-with-notes-and-scripts). elbi does it without that line, keeps the code next to the result, and shares both with any agent you connect.
+The script saves an analysis of real stock prices, reuses it in a new session, adds a new day of prices and asks again. It exits with an error if elbi ever returns an answer older than the data. [Read it here](./examples/03_stale_skill/demo.py).
 
 ## What elbi is
 
