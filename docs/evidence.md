@@ -38,14 +38,58 @@ out of six is consistent with a true rate as low as about 54%. The [method, ever
 the caveats](https://github.com/Intelligible/elbi/tree/main/benchmark/agent_adoption) are in
 the repository.
 
+## Compared with notes and scripts
+
+**Measured, in four small tests.** Each session was a new Claude Code session that got a
+question about made-up orders. In tests 1 to 3 an earlier session had answered the same
+question, and could save its work in elbi or as a note with a script. Nearly all did. In test
+4 we saved the same analysis for every group beforehand. The scoring rules were written down before each test ran, except where
+noted.
+
+**1. Rows were added, and nobody said so.** Both groups gave the current answer in 9 of 9.
+8 of 9 agents with notes also told the user what had changed, and 0 of 9 with elbi did. We had
+not planned to score that. elbi now returns the previous answer when the data have changed. We
+ran the test again with that version: both groups were current in 9 of 9, and said what had
+changed in 9 of 9 with notes and 8 of 9 with elbi.
+
+**2. Values were corrected, with the same number of rows.** Agents with notes gave the old
+answer as today's in 5 of 9. Most had checked that the row count matched and did not rerun the
+script. With elbi it was 0 of 9.
+
+**3. The same corrections, with one more line in the notes group's `CLAUDE.md`:** "Always
+rerun the saved script before using a saved answer." Agents with notes were then current in
+9 of 9, the same as elbi.
+
+**4. An analysis that takes about a minute.** The data were unchanged in half of the sessions
+and corrected in the other half. Every answer was right. The question was whether agents
+repeated the full analysis when they already had a valid result.
+
+| 12 sessions each | Right, with no needless repeat | Wait when nothing changed | Cost per session |
+|---|---|---|---|
+| Notes, rerun if the file's SHA-256 changed | 12 of 12 | 8 s | $0.09 |
+| Notes | 12 of 12 | 14 s | $0.10 |
+| elbi | 8 of 12 | 21 s | $0.15 |
+| Notes, always rerun | 6 of 12 | 82 s | $0.10 |
+
+elbi returned the saved result at once when nothing had changed, and recomputed it once when
+something had. In 4 of 12 sessions the agent then ran the whole analysis again itself.
+
+**What we take from this.** On one small file, a careful line in `CLAUDE.md` does as well as
+elbi or better, and costs less. elbi helps when nobody has written that line.
+
+**Limits.** One model in one client, two or three questions, and sessions seconds apart. The
+corrections in tests 2 to 4 were chosen to be hard to notice. In test 4, nine sessions were cut
+off by a usage limit and run again. The records of these four tests are not in the repository
+yet.
+
 ## Not established
 
-- **That elbi saves time or tokens.** In that experiment agents usually checked a saved
-  result with their own code. The times the demo prints are from one small analysis and are
+- **That elbi saves time or tokens.** It cost more than notes in every test above, partly
+  because agents usually checked a saved result with their own code. The times the demo prints are from one small analysis and are
   not a benchmark.
 - **That it helps people on their own data.** We have not yet run a study with independent
   users.
-- **How it behaves with other agents, or with hundreds of saved analyses.** The experiment
-  covered neither.
+- **How it behaves with other agents, a team, a slow or costly warehouse, or hundreds of saved
+  analyses.** None of the tests covered these.
 - **That a verified claim is true.** A `sound` verdict means the claim passed elbi's
   statistical checks on that data. See [certificates](certificates.md).

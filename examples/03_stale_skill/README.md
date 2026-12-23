@@ -8,8 +8,9 @@ to cut TTD 3%. `fixtures/returns.csv` already has the next morning's bar: TTD
 fell 21.9% on an earnings miss. Only one of those answers is allowed to reach
 a broker.
 
-`naive.sh` is what a file-backed agent does: read the skill, act on what it
-says.
+`naive.sh` follows the skill file without looking at the data. A careful agent
+may well check first. [What we have tested](../../docs/evidence.md) covers how
+often ours did.
 
 `demo.py` is the same question asked as a tool: `run_risk_overlay`, over MCP,
 with no skill file in between. It checks the whole cycle and exits with an error
