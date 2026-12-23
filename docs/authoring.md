@@ -175,7 +175,7 @@ figure in an authored derivation's real output. It encodes discipline, not a
 recipe per question type, so it scales to any question; the model supplies the
 method.
 
-A project can append its own domain context with an optional `ai_context` string
+A project can add its own domain context with an optional `ai_context` string
 in `elbi.yaml`:
 
 ```yaml
@@ -184,7 +184,9 @@ ai_context: |
   Revenue is in USD and excludes tax. Treat `region` as the location dimension.
 ```
 
-The default guidance still applies; the project text is added after it.
+The default guidance still applies. The project text comes near the start of the server's
+instructions, after a short note about reusing and saving analyses, because some clients
+pass on only the beginning: about 4,000 characters in Claude Code. Keep it short.
 
 ## Over MCP
 

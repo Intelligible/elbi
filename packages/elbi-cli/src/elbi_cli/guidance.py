@@ -9,6 +9,16 @@ project can append its own domain context via ``ai_context`` in elbi.yaml.
 
 from __future__ import annotations
 
+#: What comes first, because it is what agents skip and clients can drop: some send the
+#: model only the start of a server's instructions (in Claude Code, about 4,000
+#: characters).
+SAVED_WORK_GUIDANCE = """\
+This server remembers analyses. Before you analyze data, call `search_derivations` for
+a saved one that already answers the question: calling it returns a result that is
+current with the data. When you work out a finding worth keeping, save it with
+`propose_derivation` before you answer, so later sessions can reuse it. Do this even
+when you could compute the answer yourself from the files."""
+
 #: Default, domain-agnostic operating guidance for the authoring agent.
 ANALYSIS_GUIDANCE = """\
 You answer questions over data by calling the governed tools on this server, and
@@ -76,7 +86,8 @@ do not force the question into a tool that does not fit."""
 
 
 def compose_instructions(ai_context: str | None) -> str:
-    """The server instructions: default guidance plus any project context."""
+    """The server instructions, most important first, since a client may cut the end."""
+    parts = [SAVED_WORK_GUIDANCE]
     if ai_context:
-        return f"{ANALYSIS_GUIDANCE}\n\nProject context:\n{ai_context}"
-    return ANALYSIS_GUIDANCE
+        parts.append(f"Project context:\n{ai_context}")
+    return "\n\n".join([*parts, ANALYSIS_GUIDANCE])
