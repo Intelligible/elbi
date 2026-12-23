@@ -1084,7 +1084,7 @@ function AssetGraphView({
         nodes={nodes}
         edges={edges}
         fitView
-        colorMode={resolved}
+        forceColorMode={resolved}
         nodesDraggable={false}
         nodesConnectable={false}
         onNodeClick={(_, node) => onMaterialize(node.id)}

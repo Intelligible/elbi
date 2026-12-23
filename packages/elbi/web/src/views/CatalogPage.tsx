@@ -146,7 +146,7 @@ export function CatalogPage() {
                   nodes={nodes}
                   edges={edges}
                   fitView
-                  colorMode={resolved}
+                  forceColorMode={resolved}
                   nodesDraggable={false}
                   nodesConnectable={false}
                   proOptions={{ hideAttribution: true }}
