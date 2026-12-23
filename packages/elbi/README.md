@@ -1,6 +1,6 @@
 # elbi
 
-**Your data changed. Your agent is still giving you the old answer.**
+**Your AI should remember what it learns from data.**
 
 elbi saves your agent's analyses, reruns them when the data change, and tells the agent what the answer was before.
 
