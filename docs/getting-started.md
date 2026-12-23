@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-uv tool install elbi
+uv tool install --python 3.12 elbi
 ```
 
 This puts the `elbi` and `elbi-app` commands on your PATH. (For

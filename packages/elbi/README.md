@@ -7,7 +7,7 @@ Install this if you want the whole thing. `elbi-core` is the SDK on its own and
 and the interface.
 
 ```bash
-uv tool install elbi
+uv tool install --python 3.12 elbi
 elbi init my-project && cd my-project
 elbi serve
 ```
