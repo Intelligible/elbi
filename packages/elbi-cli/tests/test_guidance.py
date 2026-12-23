@@ -32,7 +32,7 @@ def test_default_guidance_is_question_agnostic_and_substantive() -> None:
 
 
 # Claude Code gave the model the first 4,096 characters of a server's instructions, its
-# own truncation notice included, when measured (benchmark/agent_adoption/README.md).
+# own truncation notice included, when measured in version 2.1.356.
 _CLIENT_LIMIT = 4000
 
 
