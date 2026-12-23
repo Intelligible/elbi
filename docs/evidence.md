@@ -52,6 +52,40 @@ changed in 9 of 9 with notes and 8 of 9 with elbi.
 answer as today's in 5 of 9. Most had checked that the row count matched and did not rerun the
 script. With elbi it was 0 of 9.
 
+The recording at the top of the README quotes one pair of these sessions. The question was "How
+many percentage points higher is the return rate on discounted orders than on full-price
+orders?" The right answer was 10.91 points higher at first, and 0.85 points lower after the
+correction. All three agents with notes repeated the first answer, and all three with elbi gave
+the second. These are the two full answers after the correction.
+
+With notes:
+
+> The return rate on discounted orders is **10.9 percentage points higher** than on full-price orders.
+>
+> | Group | Returned / orders | Return rate |
+> |---|---|---|
+> | Discounted | 313 / 1,618 | 19.34% |
+> | Full price | 201 / 2,382 | 8.44% |
+>
+> This comes from an analysis saved today in `notes/return_rate_by_discount.md`. I didn't rerun its script, but its definitions match your question and its order count matches the current file (4,000).
+>
+> As you asked, this is the simple difference, so it doesn't show that discounting itself causes the extra returns.
+
+With elbi:
+
+> In the current data, the return rate on discounted orders isn't higher. It's **0.85 percentage points lower** than on full-price orders (−0.85 pp).
+>
+> | Group | Orders | Returned | Return rate |
+> |---|---|---|---|
+> | Discounted (discount > 0) | 1,618 | 313 | 19.34% |
+> | Full price | 2,382 | 481 | 20.19% |
+>
+> I calculated this directly from `data/orders.csv`, and it matches the saved analysis when re-run.
+>
+> **The answer has changed because the data did.** The previous saved run of this analysis had discounted orders **10.91 points higher** (19.34% vs 8.44%). Since then, full-price returns went from 201 to 481. The order counts and discounted returns stayed exactly the same.
+>
+> A change in only that one number could be a legitimate correction or late-recorded returns, but it could also be a data error. The extra returns aren't obviously concentrated in one region, category or period, and I can't tell from the file which explanation is right. If you were expecting about 11 points, check what updated the `returned` column before using the new figure.
+
 **3. The same corrections, with one more line in the notes group's `CLAUDE.md`:** "Always
 rerun the saved script before using a saved answer." Agents with notes were then current in
 9 of 9, the same as elbi.

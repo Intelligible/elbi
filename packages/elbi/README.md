@@ -1,5 +1,14 @@
 # elbi
 
+elbi saves your agent's analyses, updates them when your data change, and tells the agent what the answer was before.
+
+![A question is asked twice. First session: the return rate on discounted orders is 10.9 percentage points higher. Then 280 more orders are recorded as returns, and nobody mentions it. In a new session, the agent with notes repeats 10.9 points higher. The agent with elbi says 0.85 points lower, and that the answer has changed because the data did.](https://raw.githubusercontent.com/Intelligible/elbi/main/docs/assets/demo-answer-changed.gif)
+
+These are quotes from two of our test sessions. [See every result, including what works as well
+without elbi](https://github.com/Intelligible/elbi/blob/main/docs/evidence.md#compared-with-notes-and-scripts).
+
+## This package
+
 The app: a chat surface, a web UI, and an MCP endpoint over your derivations.
 
 Install this if you want the whole thing. `elbi-core` is the SDK on its own and
