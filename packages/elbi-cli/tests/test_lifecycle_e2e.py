@@ -109,9 +109,9 @@ def _served(url: str) -> tuple[int, str, Any]:
     """The row count, the state of the proof, and the certificate if there is one."""
     result = _call(url, "run_effect")
     content = result.structured_content
-    warned = any("NOT VERIFIED" in getattr(c, "text", "") for c in result.content)
-    status = content.get("verification", {}).get("status", "valid")
-    assert warned == (status == "outdated")
+    # A `status` is there only when the output is not the one that was verified.
+    # test_mcp_server.py covers what each one says.
+    status = "changed" if "status" in content["verification"] else "valid"
     # The project's own analysis reads the same rows by the same rule.
     kept = json.loads(_call(url, "run_kept").content[0].text)["rows"]
     assert kept == content["row_count"]
@@ -162,9 +162,9 @@ def test_result_and_certificate_stay_in_step(tmp_path: Path) -> None:
     with _server(tmp_path, seed=5) as url:
         assert _served(url) == (400, "valid", issued)
         _linear(data, 50, -3.0)
-        assert _served(url) == (50, "outdated", None)
+        assert _served(url) == (50, "changed", None)
     with _server(tmp_path, seed=6) as url:
-        assert _served(url) == (50, "outdated", None)
+        assert _served(url) == (50, "changed", None)
         # The data go back, and the certificate is true again.
         data.write_bytes(original)
         assert _served(url) == (400, "valid", issued)
@@ -176,10 +176,10 @@ def test_result_and_certificate_stay_in_step(tmp_path: Path) -> None:
     record.write_text(saved.replace("LIMIT = 400", "LIMIT = 30"), encoding="utf-8")
     module.write_text(_PROJECT_FILE.replace("LIMIT = 400", "LIMIT = 30"))
     with _server(tmp_path, seed=7) as url:
-        assert _served(url) == (30, "outdated", None)
+        assert _served(url) == (30, "changed", None)
         # Code and data both changed.
         _linear(data, 20, -3.0)
-        assert _served(url) == (20, "outdated", None)
+        assert _served(url) == (20, "changed", None)
 
     # Everything goes back.
     record.write_text(saved, encoding="utf-8")
