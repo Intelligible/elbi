@@ -26,6 +26,7 @@ from elbi_core import (
 from elbi_core.cache import LocalCacheStore
 from elbi_core.config import DataBindings
 from elbi_core.errors import ComponentError, DerivationError
+from elbi_core.runner import VersionedResult
 
 
 class _RecordingSink:
@@ -665,14 +666,14 @@ def test_components_uncached_stamps_the_version_it_was_computed_from(
 
     def runner_whose_input_changes_mid_run() -> Runner:
         runner = make_runner()
-        compute = runner.run
+        compute = runner.run_versioned
 
-        def run(name: str, params: Any = None, **kwargs: Any) -> Artifact:
-            artifact = compute(name, params, **kwargs)
+        def run(name: str, params: Any = None) -> VersionedResult:
+            result = compute(name, params)
             (base / "n.csv").write_text("value\n9\n", encoding="utf-8")
-            return artifact
+            return result
 
-        runner.run = run  # type: ignore[method-assign]
+        runner.run_versioned = run  # type: ignore[method-assign]
         return runner
 
     serving._make_runner = runner_whose_input_changes_mid_run
