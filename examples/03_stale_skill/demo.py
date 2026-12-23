@@ -30,7 +30,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 HERE = Path(__file__).resolve().parent
 NEW_DAY = "2026-08-07"  # TTD fell 21.9% on this day
-TOOL = "run_cut_range"
+TOOL = "run_risk_overlay"
 
 
 @contextmanager
@@ -91,10 +91,9 @@ async def _ask(url: str) -> tuple[dict[str, Any], float]:
 def ask(url: str) -> dict[str, Any]:
     """Call the saved analysis and show its answer and how long the call took."""
     answer, seconds = asyncio.run(_ask(url))
-    low, high = answer["range_90"]
     print(
-        f"  trim TTD {answer['trim_ttd']:.2%} (90% range {low:.2%} to {high:.2%})"
-        f"   data through {answer['as_of']}   {seconds:.2f}s"
+        f"  trim TTD {-answer['cuts']['TTD']:.2%}   data through {answer['as_of']}"
+        f"   {seconds:.2f}s"
     )
     return answer
 
@@ -122,7 +121,7 @@ def main() -> int:
             print("1. First session: how much TTD should the book trim?")
             first = ask(url)
             saved = computed(project)
-            check("computed from the data and saved", len(saved) == 1)
+            check("computed from the data and saved", bool(saved))
 
         with session(project) as url:
             print("\n2. New session, new server process, same question")
@@ -136,7 +135,7 @@ def main() -> int:
             moved = ask(url)
             check("recomputed before answering", computed(project) != saved)
             check("the next call uses the new day", moved["as_of"] == NEW_DAY)
-            check("the recommendation changed", moved["trim_ttd"] != first["trim_ttd"])
+            check("the recommendation changed", moved["cuts"] != first["cuts"])
 
     print(
         "\n" + (f"FAILED: {', '.join(failures)}" if failures else "All checks passed.")
