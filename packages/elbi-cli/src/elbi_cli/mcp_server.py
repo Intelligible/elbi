@@ -665,7 +665,9 @@ def _tool_result(outcome: ServeOutcome, name: str, proof: _Proof) -> CallToolRes
     ``structuredContent.certificate`` so any client can trust and export the result.
 
     A result whose verification was earned on an earlier output says so in its own text
-    block, so the result's text stays parseable.
+    block, so the result's text stays parseable. So does what is known about its
+    freshness, which also leads ``structuredContent``: some clients show the model only
+    that, and cut long results from the end.
     """
     content: list[ContentBlock] = [
         TextContent(type="text", text=outcome.preview or outcome.text)
@@ -681,6 +683,10 @@ def _tool_result(outcome: ServeOutcome, name: str, proof: _Proof) -> CallToolRes
                     "propose it again."
                 ),
             )
+        )
+    if outcome.freshness is not None:
+        content.append(
+            TextContent(type="text", text=json.dumps(outcome.freshness, default=str))
         )
     if outcome.structured is not None:
         content.append(
@@ -699,8 +705,9 @@ def _tool_result(outcome: ServeOutcome, name: str, proof: _Proof) -> CallToolRes
         extras["certificate"] = proof.certificate
     if proof.outdated is not None:
         extras["verification"] = proof.outdated
+    leading = {"freshness": outcome.freshness} if outcome.freshness else {}
     structured = (
-        {**(outcome.structured or {}), **extras}
+        {**leading, **(outcome.structured or {}), **extras}
         if (outcome.structured or extras)
         else None
     )

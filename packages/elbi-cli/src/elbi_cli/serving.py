@@ -31,6 +31,7 @@ from elbi_core import (
     stamp_provenance,
     validate_components,
 )
+from elbi_core.runner import PreviousAnswer
 from elbi_core.versioning import hash_json, inputs_version
 
 ParamValues = Mapping[str, Any]
@@ -39,6 +40,10 @@ ParamValues = Mapping[str, Any]
 # of items, so object/array param values (dicts/lists) stay hashable as keys.
 _Key = tuple[str, str]
 _T = TypeVar("_T")
+
+# How much of the previous answer rides along with the current one.
+_PREVIOUS_ROWS = 20
+_PREVIOUS_CHARS = 2000
 
 
 def _params_key(params: ParamValues) -> str:
@@ -60,6 +65,9 @@ class Served:
     # first computed the version (None without an entry).
     inputs_version: str
     cached_at: float | None
+    # Whether this was read back from an earlier run's stored result.
+    reused: bool = False
+    previous: PreviousAnswer | None = None
 
     @cached_property
     def output_hash(self) -> str:
@@ -76,6 +84,8 @@ class ServeOutcome:
     ``structuredContent`` payload -- rows + count for a table, the full component
     objects + count for ``components`` -- else ``None``. ``version`` is the data
     version the served artifact was computed under, ``None`` when caching is off.
+    ``freshness`` says whether a stored result was reused, and gives the previous
+    answer when the inputs have changed since it.
     """
 
     text: str
@@ -84,6 +94,7 @@ class ServeOutcome:
     structured: dict[str, Any] | None = None
     version: str | None = None
     served: Served | None = None  # the entry this was rendered from
+    freshness: dict[str, Any] | None = None
 
 
 class Serving:
@@ -184,8 +195,14 @@ class Serving:
             current = self._current(key, data_version, max_age)
             if current is not None:
                 return "hit", current
+            stored_at = await _in_thread(lambda: runner.computed_at(data_version))
             artifact = await self._compute(runner, name, params)
             served = await self._served(runner, artifact, data_version, inputs)
+            served = replace(
+                served,
+                reused=stored_at is not None and stored_at == served.cached_at,
+                previous=await _in_thread(lambda: runner.previous_answer(name, params)),
+            )
             self._last[key] = served
         return "miss", served
 
@@ -256,6 +273,7 @@ class Serving:
             preview=contract.preview(artifact),
             structured=contract.structured(artifact),
             served=served,
+            freshness=_freshness(contract, served, reused=status == "hit"),
         )
 
     def _contract(self, name: str) -> Serve:
@@ -294,6 +312,54 @@ async def _versions(runner: Runner, name: str, params: ParamValues) -> tuple[str
         lambda: runner.version_parts(name, params)
     )
     return version, inputs_version(inputs)
+
+
+def _freshness(
+    contract: Serve, served: Served, *, reused: bool
+) -> dict[str, Any] | None:
+    """What a reader needs to trust or question this answer, or None on a first one."""
+    said: list[str] = []
+    details: dict[str, Any] = {}
+    if (reused or served.reused) and served.cached_at is not None:
+        said.append(
+            f"Saved result from {_iso_utc(served.cached_at)}. "
+            "Its inputs and code have not changed since."
+        )
+    previous = served.previous
+    if previous is not None:
+        changed = ", ".join(previous.inputs_changed)
+        when = _iso_utc(previous.computed_at)
+        before = (
+            contract.render(previous.artifact),
+            contract.structured(previous.artifact),
+        )
+        after = contract.render(served.artifact), contract.structured(served.artifact)
+        if before == after:
+            said.append(f"The answer is the same as before {changed} changed ({when}).")
+        else:
+            said.append(
+                f"The answer is different from the previous one ({when}), because "
+                f"{changed} changed. If the difference matters to the question, tell "
+                "the user what changed."
+            )
+            details = _excerpt(*before)
+    return {"message": " ".join(said), **details} if said else None
+
+
+def _excerpt(text: str, structured: dict[str, Any] | None) -> dict[str, Any]:
+    """The previous answer, cut to a size that does not crowd out the current one."""
+    if structured is not None and "rows" in structured:
+        rows, total = structured["rows"], structured["row_count"]
+        shown: dict[str, Any] = {"previous_answer": rows[:_PREVIOUS_ROWS]}
+        if total > _PREVIOUS_ROWS:
+            shown["previous_answer_note"] = f"First {_PREVIOUS_ROWS} of {total} rows."
+        return shown
+    if len(text) > _PREVIOUS_CHARS:
+        return {
+            "previous_answer": text[:_PREVIOUS_CHARS],
+            "previous_answer_note": f"First {_PREVIOUS_CHARS} characters.",
+        }
+    return {"previous_answer": text}
 
 
 def _iso_utc(timestamp: float | None) -> str | None:
