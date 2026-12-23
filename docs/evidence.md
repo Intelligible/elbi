@@ -21,8 +21,6 @@ back. The certificate is served only while the result, code and data it was issu
   [freshness probe](caching.md) you set.
 - A code change reached only by a name computed at run time is not detected.
   [Caching](caching.md) covers what to do about it.
-- If a dataset changes while an analysis is reading it, the result can be stored under the
-  earlier version of the data.
 - The browser app's detail page shows the output from when an agent saved the analysis. It
   does not recompute it.
 - The demo uses real prices and an invented portfolio.
