@@ -6,7 +6,7 @@
 
 elbi saves your agent's analyses, reruns them when the data change, and tells the agent what the answer was before.
 
-![Animated bar charts. At first, 19.3% of discounted orders and 8.4% of full-price orders were returned, and two agents both answer that discounted orders are returned more often, by 10.9 points. Then the data are corrected with 280 more returns, which takes full-price orders to 20.2%, and nobody tells the agents. Asked again, the agent with notes still says yes, 10.9 points more, which is wrong. The agent with elbi says no, 0.85 points less, which is right.](assets/demo-answer-changed.gif)
+![An animation. Two agents are asked whether discounted orders are returned more often. Both say yes, by 10.9 points, and both are right. Then 280 orders in orders.csv are corrected, and nobody tells the agents. Asked again, the agent with notes still says yes, 10.9 points more, which is wrong. elbi reruns the analysis on the corrected data, and its agent says no, 0.85 points less, which is right.](assets/demo-answer-changed.gif)
 
 | Same question, after the data were corrected | Answer | |
 |---|---|---|
