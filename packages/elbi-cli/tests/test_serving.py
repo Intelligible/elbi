@@ -1,8 +1,9 @@
-"""Tests for stale-while-revalidate serving."""
+"""Tests for always-current serving."""
 
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from elbi_core import (
     param,
     serve,
 )
+from elbi_core.cache import LocalCacheStore
 from elbi_core.config import DataBindings
 from elbi_core.errors import ComponentError, DerivationError
 
@@ -34,13 +36,6 @@ class _RecordingSink:
 
     def record(self, event: AuditEvent) -> None:
         self.events.append(event)
-
-
-async def _drain(serving: Serving) -> None:
-    for _ in range(200):
-        if not serving._inflight:
-            return
-        await asyncio.sleep(0.005)
 
 
 def _build(
@@ -93,19 +88,17 @@ def test_miss_then_hit(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_stale_serves_old_then_background_refreshes(tmp_path: Path) -> None:
-    serving, base, _calls, _ = _build(tmp_path)
+def test_a_changed_input_is_recomputed_before_the_call_returns(tmp_path: Path) -> None:
+    serving, base, calls, _ = _build(tmp_path)
 
     async def scenario() -> None:
-        await serving.serve("value")  # miss → caches "2"
-        (base / "n.csv").write_text("value\n9\n", encoding="utf-8")  # input changed
-        stale = await serving.serve("value")
-        assert stale.status == "stale"
-        assert stale.text == "2"  # returns the OLD value immediately
-        await _drain(serving)  # background refresh completes
-        fresh = await serving.serve("value")
-        assert fresh.status == "hit"
-        assert fresh.text == "9"  # now updated
+        first = await serving.serve("value")
+        (base / "n.csv").write_text("value\n9\n", encoding="utf-8")
+        changed = await serving.serve("value")
+        assert changed.status == "miss" and changed.text == "9"
+        assert changed.version != first.version
+        assert (await serving.serve("value")).status == "hit"
+        assert len(calls) == 2
 
     asyncio.run(scenario())
 
@@ -122,21 +115,21 @@ def test_uncached_recomputes_every_call(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_stale_if_error_keeps_last_good(tmp_path: Path) -> None:
+def test_a_failed_recompute_raises_instead_of_serving_the_old_value(
+    tmp_path: Path,
+) -> None:
     fail = [False]
     serving, base, _calls, _ = _build(tmp_path, fail=fail)
 
     async def scenario() -> None:
-        await serving.serve("value")  # caches "2"
+        await serving.serve("value")
         (base / "n.csv").write_text("value\n9\n", encoding="utf-8")
-        fail[0] = True  # background refresh will raise
-        with pytest.warns(UserWarning, match="background refresh"):
-            stale = await serving.serve("value")
-            assert stale.text == "2"
-            await _drain(serving)
-        # Refresh failed; last-good ("2") is still served.
-        again = await serving.serve("value")
-        assert again.text == "2"
+        fail[0] = True
+        for _ in range(2):  # every call, not only the one that found the change
+            with pytest.raises(RuntimeError, match="boom"):
+                await serving.serve("value")
+        fail[0] = False
+        assert (await serving.serve("value")).text == "9"
 
     asyncio.run(scenario())
 
@@ -168,21 +161,23 @@ def test_ttl_freshness(tmp_path: Path) -> None:
         now[0] = 5.0
         assert (await serving.serve("value")).status == "hit"  # within ttl
         now[0] = 20.0
-        assert (await serving.serve("value")).status == "stale"  # ttl expired
-        await _drain(serving)
+        assert (await serving.serve("value")).status == "miss"  # ttl passed
+        assert (await serving.serve("value")).status == "hit"  # and restarted
 
     asyncio.run(scenario())
 
 
-def test_expire_forces_blocking_recompute(tmp_path: Path) -> None:
+def test_expire_does_not_extend_a_ttl(tmp_path: Path) -> None:
     (tmp_path / "n.csv").write_text("value\n2\n", encoding="utf-8")
     registry = Registry()
     calls: list[int] = []
+    with pytest.warns(FutureWarning):
+        policy = cache.auto(ttl=10, expire=100)
 
     @derivation(
         inputs={"n": Dataset("n")},
         serve=serve.json(),
-        cache=cache.auto(ttl=10, expire=100),
+        cache=policy,
         registry=registry,
         name="value",
     )
@@ -200,27 +195,209 @@ def test_expire_forces_blocking_recompute(tmp_path: Path) -> None:
 
     async def scenario() -> None:
         assert (await serving.serve("value")).status == "miss"  # cold
-        now[0] = 50.0  # ttl < age < expire → serve stale + background refresh
-        assert (await serving.serve("value")).status == "stale"
-        await _drain(serving)
-        now[0] = 500.0  # age > expire → must NOT serve stale; block and recompute
+        now[0] = 50.0  # past ttl, short of expire
         assert (await serving.serve("value")).status == "miss"
-        assert len(calls) == 3  # cold + background refresh + expire-forced recompute
+        assert len(calls) == 2
 
     asyncio.run(scenario())
 
 
-def test_refresh_is_deduplicated(tmp_path: Path) -> None:
-    serving, base, _calls, _ = _build(tmp_path)
+def test_expire_alone_is_a_hard_ceiling(tmp_path: Path) -> None:
+    registry = Registry()
+    calls: list[int] = []
+
+    @derivation(
+        serve=serve.json(), cache=cache.auto(expire=100), registry=registry, name="v"
+    )
+    def value(ctx: Context) -> Artifact:
+        calls.append(1)
+        return Artifact.json(len(calls))
+
+    now = [0.0]
+    store = LocalCacheStore(tmp_path / "cache")
+    serving = Serving(
+        registry,
+        lambda: Runner(registry, store=store, clock=lambda: now[0]),
+        clock=lambda: now[0],
+    )
+
+    async def scenario() -> None:
+        await serving.serve("v")
+        now[0] = 99.0
+        assert (await serving.serve("v")).text == "1"
+        now[0] = 100.0  # the inputs have not changed, only the age
+        assert (await serving.serve("v")).text == "2"
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_recompute_never_falls_back_to_a_persisted_value(
+    tmp_path: Path,
+) -> None:
+    """The old value is in memory and on disk, and neither may answer for new data."""
+    data = tmp_path / "n.csv"
+    data.write_text("value\n2\n", encoding="utf-8")
+    registry = Registry()
+
+    @derivation(inputs={"n": Dataset("n")}, registry=registry)
+    def upstream(ctx: Context) -> Artifact:
+        n = int(ctx.input("n").rows[0]["value"])
+        if n < 0:
+            raise RuntimeError("negative")
+        return Artifact.json(n)
+
+    @derivation(inputs={"up": upstream}, serve=serve.json(), registry=registry)
+    def total(ctx: Context) -> Artifact:
+        return Artifact.json(ctx.input("up").value)
+
+    def server() -> Serving:
+        return Serving(
+            registry,
+            lambda: Runner(
+                registry,
+                bindings=DataBindings(bindings={"n": "n.csv"}),
+                base_dir=tmp_path,
+                store=LocalCacheStore(tmp_path / "cache"),
+            ),
+        )
+
+    running = server()
+    assert asyncio.run(running.serve("total")).text == "2"
+
+    def break_upstream() -> None:
+        data.write_text("value\n-1\n", encoding="utf-8")
+
+    def delete_the_data() -> None:
+        data.unlink()
+
+    for breakage in (break_upstream, delete_the_data):
+        breakage()
+        for serving in (running, server()):  # before and after a restart
+            with pytest.raises((RuntimeError, OSError)):
+                asyncio.run(serving.serve("total"))
+
+    data.write_text("value\n7\n", encoding="utf-8")
+    assert asyncio.run(running.serve("total")).text == "7"
+
+
+def test_a_retry_after_a_timeout_joins_the_run_in_progress() -> None:
+    registry = Registry()
+    started, release = threading.Event(), threading.Event()
+    calls: list[int] = []
+
+    @derivation(serve=serve.json(), registry=registry, name="slow")
+    def slow(ctx: Context) -> Artifact:
+        calls.append(1)
+        started.set()
+        release.wait(10)
+        return Artifact.json(5)
+
+    serving = Serving(registry, lambda: Runner(registry))
+
+    async def scenario() -> None:
+        first = asyncio.create_task(serving.serve("slow"))
+        await asyncio.to_thread(started.wait, 10)
+        first.cancel()  # what a client's timeout does to the call
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        retry = asyncio.create_task(serving.serve("slow"))
+        await asyncio.sleep(0.05)
+        release.set()
+        assert (await retry).text == "5"
+        assert len(calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_restart_does_not_extend_a_ttl(tmp_path: Path) -> None:
+    (tmp_path / "n.csv").write_text("value\n2\n", encoding="utf-8")
+    registry = Registry()
+    calls: list[int] = []
+
+    @derivation(
+        inputs={"n": Dataset("n")},
+        serve=serve.json(),
+        cache=cache.auto(ttl=10),
+        registry=registry,
+        name="value",
+    )
+    def value(ctx: Context) -> Artifact:
+        calls.append(1)
+        return Artifact.json(1)
+
+    now = [1000.0]
+
+    def restarted() -> Serving:
+        return Serving(
+            registry,
+            lambda: Runner(
+                registry,
+                bindings=DataBindings(bindings={"n": "n.csv"}),
+                base_dir=tmp_path,
+                store=LocalCacheStore(tmp_path / "cache"),
+                clock=lambda: now[0],
+            ),
+            clock=lambda: now[0],
+        )
+
+    asyncio.run(restarted().serve("value"))
+    now[0] += 8
+    second = restarted()
+    asyncio.run(second.serve("value"))
+    assert len(calls) == 1  # read back from disk, already 8 seconds old
+    now[0] += 4
+    asyncio.run(second.serve("value"))
+    assert len(calls) == 2
+
+
+def test_concurrent_calls_share_one_recompute(tmp_path: Path) -> None:
+    serving, base, calls, _ = _build(tmp_path)
 
     async def scenario() -> None:
         await serving.serve("value")
         (base / "n.csv").write_text("value\n9\n", encoding="utf-8")
-        # Two stale serves in flight should schedule only one refresh.
-        await serving.serve("value")
-        await serving.serve("value")
-        assert len(serving._inflight) <= 1
-        await _drain(serving)
+        outcomes = await asyncio.gather(*(serving.serve("value") for _ in range(8)))
+        assert {outcome.text for outcome in outcomes} == {"9"}
+        assert len(calls) == 2
+
+    asyncio.run(scenario())
+    # The lock is not tied to the loop that first used it.
+    (base / "n.csv").write_text("value\n5\n", encoding="utf-8")
+    asyncio.run(_expect_five(serving))
+    assert len(calls) == 3
+
+
+async def _expect_five(serving: Serving) -> None:
+    outcomes = await asyncio.gather(*(serving.serve("value") for _ in range(8)))
+    assert {outcome.text for outcome in outcomes} == {"5"}
+
+
+def test_a_waiting_call_is_not_handed_another_calls_failure() -> None:
+    registry = Registry()
+    started, release = threading.Event(), threading.Event()
+    calls: list[int] = []
+
+    @derivation(serve=serve.json(), registry=registry, name="value")
+    def value(ctx: Context) -> Artifact:
+        calls.append(1)
+        if len(calls) == 1:
+            started.set()
+            release.wait(10)
+            raise RuntimeError("boom")
+        return Artifact.json(2)
+
+    serving = Serving(registry, lambda: Runner(registry))
+
+    async def scenario() -> None:
+        first = asyncio.create_task(serving.serve("value"))
+        await asyncio.to_thread(started.wait, 10)
+        second = asyncio.create_task(serving.serve("value"))
+        await asyncio.sleep(0.05)
+        assert len(calls) == 1  # the second call is waiting, not computing
+        release.set()
+        with pytest.raises(RuntimeError, match="boom"):
+            await first
+        assert (await second).text == "2"
 
     asyncio.run(scenario())
 
@@ -269,24 +446,18 @@ def test_serve_records_an_ok_event_with_version(tmp_path: Path) -> None:
     assert event.version is not None  # the content-addressed provenance
 
 
-def test_a_stale_serve_reports_the_version_its_answer_was_computed_under(
-    tmp_path: Path,
-) -> None:
+def test_a_recompute_is_audited_under_the_new_version(tmp_path: Path) -> None:
     sink = _RecordingSink()
     serving, base, _calls, _ = _build(tmp_path, audit=sink)
 
-    async def scenario() -> tuple[Any, Any]:
+    async def scenario() -> tuple[ServeOutcome, ServeOutcome]:
         first = await serving.serve("value")
         (base / "n.csv").write_text("value\n9\n", encoding="utf-8")
-        stale = await serving.serve("value")
-        await _drain(serving)
-        return first, stale
+        return first, await serving.serve("value")
 
-    first, stale = asyncio.run(scenario())
-    assert stale.status == "stale" and stale.text == "2"
-    # The "2" was computed under the first version, so that is what produced it.
-    assert sink.events[1].version == sink.events[0].version
-    assert stale.version == first.version == sink.events[0].version
+    first, changed = asyncio.run(scenario())
+    assert first.version != changed.version
+    assert [event.version for event in sink.events] == [first.version, changed.version]
 
 
 def test_a_cached_serve_renders_the_same_as_an_uncached_one(tmp_path: Path) -> None:
@@ -448,27 +619,21 @@ def test_components_freshness_is_stable_for_a_version_and_moves_with_data(
     assert moved["computed_at"] != first["computed_at"]
 
 
-def test_components_stale_serve_keeps_the_old_version_not_the_new_one(
-    tmp_path: Path,
-) -> None:
-    """A stale serve renders the OLD artifact; stamping it with the freshly computed
-    (mismatched) version would claim a served component is current when it is not.
-    """
+def test_components_recompute_is_stamped_with_the_new_version(tmp_path: Path) -> None:
     serving, base = _build_components(tmp_path)
 
     async def scenario() -> tuple[ServeOutcome, ServeOutcome]:
-        first = await serving.serve("facts")  # miss -> caches "n is 2."
+        first = await serving.serve("facts")
         (base / "n.csv").write_text("value\n9\n", encoding="utf-8")
-        stale = await serving.serve("facts")
-        await _drain(serving)
-        return first, stale
+        return first, await serving.serve("facts")
 
-    first, stale = asyncio.run(scenario())
-    assert stale.status == "stale"
-    assert "- n is 2." in stale.text  # still the OLD value
+    first, changed = asyncio.run(scenario())
+    assert "- n is 9." in changed.text
+    stamp = _stamped(changed)["provenance"]
+    assert stamp["derivation_version"] == changed.version
     assert (
-        _stamped(stale)["provenance"]["derivation_version"]
-        == (_stamped(first)["provenance"]["derivation_version"])
+        stamp["derivation_version"]
+        != (_stamped(first)["provenance"]["derivation_version"])
     )
 
 

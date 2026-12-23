@@ -61,7 +61,20 @@ def test_expire_validation() -> None:
         CachePolicy(expire=0)
     with pytest.raises(ValueError, match="expire must be >= ttl"):
         CachePolicy(ttl=100, expire=10)
-    assert cache.auto(ttl=10, expire=100).expire == 100
+    assert cache.auto(expire=100).expire == 100
+
+
+def test_expire_beside_a_ttl_warns_at_the_caller() -> None:
+    with pytest.warns(FutureWarning, match="no effect beside `ttl`") as caught:
+        policy = cache.auto(ttl=10, expire=100)
+    assert (policy.ttl, policy.expire) == (10, 100)
+    assert caught[0].filename == __file__
+
+
+@pytest.mark.parametrize("policy", [{}, {"ttl": 10}, {"expire": 10}])
+def test_a_single_age_limit_does_not_warn(policy: dict[str, float]) -> None:
+    # Warnings are errors in this suite, so building it is the assertion.
+    assert cache.auto(**policy).max_age == (10 if policy else None)
 
 
 # --- memory store ----------------------------------------------------------

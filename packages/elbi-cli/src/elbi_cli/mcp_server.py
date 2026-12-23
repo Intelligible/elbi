@@ -6,7 +6,7 @@ derivations (no serve contract) and proposed ones are not exposed.
 
 ``search_derivations`` is always registered, and ``propose_derivation`` (the
 agent-authoring loop) when a sandbox runner is available. Serving goes through
-:class:`~elbi_cli.serving.Serving` for stale-while-revalidate.
+:class:`~elbi_cli.serving.Serving`, which only returns current answers.
 """
 
 from __future__ import annotations

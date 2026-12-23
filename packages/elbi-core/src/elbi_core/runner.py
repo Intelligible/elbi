@@ -162,7 +162,7 @@ class Runner:
                     artifact=artifact,
                     output_version=output_version,
                     computed_at=now,
-                    ttl=plan.policy.ttl,
+                    ttl=plan.policy.max_age,
                     # Tag with the derivation name so `delete` can purge its cache.
                     tags=(*plan.policy.tags, derivation_tag(name)),
                 ),
