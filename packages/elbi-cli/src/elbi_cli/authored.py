@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from elbi_core import Dataset, Derivation, Serve, certify, propose
+from elbi_core import DataContract, Dataset, Derivation, Serve, certify, propose
 from elbi_core import serve as serve_builders
 from elbi_core.config import read_yaml_mapping
 from elbi_core.errors import ConfigError
@@ -70,6 +70,10 @@ class AuthoredStore:
             },
             "serve": _serve_record(derivation.serve),
         }
+        if derivation.claim:
+            record["claim"] = dict(derivation.claim)
+        if derivation.contract is not None:
+            record["contract"] = derivation.contract.to_manifest()
         if derivation.deps:
             # Persist the sandbox dependencies so a numpy/sklearn derivation still
             # provisions them when reloaded and re-served after a restart.
@@ -139,11 +143,17 @@ class AuthoredStore:
         inputs = {
             key: Dataset(ref) for key, ref in (record.get("inputs") or {}).items()
         }
+        # A record written before the checks were stored has its claim only in the
+        # attestation, and its contract nowhere.
+        claim = record.get("claim") or (record.get("attestation") or {}).get("claim")
+        contract = record.get("contract")
         derivation = propose(
             name,
             record["source"],
             serve=_serve_from_record(record.get("serve")),
             inputs=inputs,
+            claim=claim,
+            contract=DataContract.from_manifest(contract) if contract else None,
             deps=record.get("deps"),
             registry=registry,
         )
