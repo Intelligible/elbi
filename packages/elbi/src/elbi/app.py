@@ -122,6 +122,7 @@ from .wire import ComputeUsage as WireComputeUsage
 from .wire import Created as WireCreated
 from .wire import Dataset as WireDataset
 from .wire import DataSource as WireDataSource
+from .wire import DerivationCurrentOutput as WireDerivationCurrentOutput
 from .wire import DerivationDetail as WireDerivationDetail
 from .wire import DerivationSummary as WireDerivationSummary
 from .wire import Install as WireInstall
@@ -5579,16 +5580,45 @@ def create_app(
         """The output the detail view shows: stored, or produced on demand.
 
         A stored rendering is rows already computed, so it cannot be narrowed after
-        the fact. It is dropped for a caller an extension says to withhold it from,
-        and the on-demand path withholds too. What is withheld is rows, not the
-        derivation's existence.
+        the fact. For a caller an extension says to withhold it from there is no output
+        at all, stored or on demand. What is withheld is rows, not the derivation's
+        existence.
         """
         if _withholds(name):
-            stored = None
+            return None
         # A repo derivation stores no rendering; produce its output on demand.
         if not stored and render_derivation is not None:
             stored = await run_in_threadpool(render_derivation, name) or stored
         return stored
+
+    async def _current_output(row: Derivation) -> WireDerivationCurrentOutput:
+        """Run the derivation and compare its output with the one saved in ``row``.
+
+        The runner caches, so this costs a recompute only when something changed.
+        """
+        if _withholds(row.name) or render_derivation is None:
+            return WireDerivationCurrentOutput(status="unknown")
+        now = await run_in_threadpool(render_derivation, row.name)
+        if now is None:
+            return WireDerivationCurrentOutput(status="unknown")
+        # With nothing saved, the detail view already shows today's output.
+        if not row.rendered or now == row.rendered:
+            return WireDerivationCurrentOutput(status="current")
+        return WireDerivationCurrentOutput(status="changed", rendered=now)
+
+    @app.get("/api/derivations/{name}/current")
+    async def derivation_current_output(
+        name: str, request: Request
+    ) -> WireDerivationCurrentOutput:
+        """Whether the saved output still holds, and the new output if it does not.
+
+        Apart from the detail route because a slow derivation whose data changed takes
+        as long as its analysis does, and the saved record should not wait for it.
+        """
+        row = store.get_derivation(name) if store else None
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"no derivation named {name!r}")
+        return await _current_output(row)
 
     @app.get("/api/derivations/{name}/history")
     async def derivation_history(name: str, request: Request) -> list[dict[str, Any]]:
@@ -5880,8 +5910,12 @@ def create_app(
         detail = _derivation_detail(row)
         attestation = detail.attestation or {}
         history = with_changes(store.runs_for_derivation(name)) if store else []
+        current = await _current_output(row)
         page = render_derivation_html(
             name=name,
+            saved_at=row.created_at if row.rendered else None,
+            status=current.status,
+            current_output=current.rendered or "",
             title=str((detail.serve or {}).get("title") or name),
             output=await _rendered_output(name, detail.rendered) or "",
             finding=detail.narrative or "",

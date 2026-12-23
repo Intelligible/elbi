@@ -427,6 +427,19 @@ export async function getDerivation(name: string): Promise<DerivationDetail | nu
   return getJson<DerivationDetail | null>(`/api/derivations/${encodeURIComponent(name)}`, null)
 }
 
+export interface DerivationCurrentOutput {
+  status: "current" | "changed" | "unknown"
+  // The new output, only when it differs from the saved one.
+  rendered: string | null
+}
+
+export async function getDerivationCurrentOutput(name: string): Promise<DerivationCurrentOutput> {
+  return getJson<DerivationCurrentOutput>(`/api/derivations/${encodeURIComponent(name)}/current`, {
+    status: "unknown",
+    rendered: null,
+  })
+}
+
 // The download URLs for a derivation's signed, tamper-evident verification certificate:
 // the canonical JSON (checked offline with `elbi certificate verify`) and a
 // one-page PDF rendering of the same envelope.
