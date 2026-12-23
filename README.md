@@ -12,7 +12,7 @@
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
 </p>
 
-**Your AI should remember what it learns from data.**
+**Your AI should remember what it learns from data, and notice when the data change.**
 
 elbi saves your agent's analyses, reruns them when the data change, and tells the agent what the answer was before.
 
