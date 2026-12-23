@@ -1,6 +1,8 @@
 # elbi
 
-**Your data changed. Your agent is still giving you the old answer.**
+**Give your agent an empirical memory.**
+
+*Dig deeper. Build on what you find.*
 
 elbi saves your agent's analyses, reruns them when the data change, and tells the agent what the answer was before.
 
