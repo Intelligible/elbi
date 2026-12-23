@@ -368,8 +368,8 @@ def build(
         return {"columns": columns, "rows": rows, "truncated": truncated}
 
     def notebook_run(name: str, params: dict[str, Any]) -> dict[str, Any]:
-        # Runs through the Runner, not ``Serving``, whose stale-value refresh needs an
-        # event loop this kernel thread lacks, and returns the full value rather than
+        # Runs through the Runner, not ``Serving``, which needs an event loop this
+        # kernel thread lacks, and returns the full value rather than
         # the serve contract's ``max_rows`` cut.
         try:
             derivation = project.registry.get(name)

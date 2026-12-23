@@ -1,7 +1,7 @@
 # Caching & staleness
 
 Derivations are cached and recomputed incrementally, and served with
-stale-while-revalidate semantics (RFC 5861). This is fully local and open source,
+a freshness guarantee: an answer is never older than the data behind it. This is fully local and open source,
 with no managed backend required.
 
 ## How staleness is detected
@@ -45,8 +45,8 @@ def live_status(ctx): ...
 | Builder | Behavior |
 | --- | --- |
 | `cache.auto()` (default) | Content-addressed caching. Reuse while code, params, and inputs are unchanged. |
-| `cache.auto(ttl=N)` | …plus serve stale + refresh in the background after `N` seconds (bounded staleness for inputs you can't cheaply fingerprint). |
-| `cache.auto(expire=M)` | A hard ceiling: never serve a value older than `M` seconds; the next read blocks for a fresh recompute. Bounds stale-if-error. Must be `>= ttl`. |
+| `cache.auto(ttl=N)` | …plus recompute once the value is `N` seconds old, for inputs you can't cheaply fingerprint. |
+| `cache.auto(expire=M)` | A hard ceiling: never serve a value older than `M` seconds. The same as `ttl=M`; combining the two is deprecated (see [below](#ttl-and-expire)). |
 | `cache.auto(deterministic=False)` | Still cached and reused, but never drives early cutoff (for outputs whose bytes vary across runs, e.g. a trained model). |
 | `cache.auto(code_version="v2")` | Pin the logic version explicitly (busts the cache on bump). The escape hatch for changes auto-detection can't see (see below). |
 | `cache.never()` | Always recompute. For derivations that read untracked state. |
@@ -94,19 +94,45 @@ def cleaned_sales(ctx): ...
 def report(ctx): ...  # served; consumes the internal node
 ```
 
-## Serving: stale-while-revalidate
+## Serving: always current
 
-`elbi mcp` (and `serve`) serve derivations with the ISR contract: an agent gets the
-**last-good answer immediately**, and an out-of-date derivation refreshes in the
-**background**. Concurrent refreshes are de-duplicated, and a failed refresh keeps
-serving the last-good value (`stale-if-error`). So an expensive derivation never
-makes an agent wait once it has been computed at least once.
+`elbi mcp` (and `serve`) check a derivation's data version on every call:
 
-Three lifetime windows: within **`ttl`** the cached value is served as-is; past
-`ttl` it is served stale while refreshing in
-the background; past **`expire`** it is a hard miss: the next read blocks for a
-fresh recompute and never serves something older. `expire` is what stops a
-perpetually-failing refresh from serving stale forever.
+- **Nothing changed:** the cached answer is returned immediately.
+- **The data or code changed, or the `ttl` passed:** the call waits for the recompute and
+  returns the new answer. Calls that arrive meanwhile wait for the same recompute.
+- **The recompute fails:** the call returns an error. The earlier value is known to be out
+  of date, so it is not served in its place, and the next call tries again.
+
+An agent never has to check whether an answer is current. The guarantee covers what the
+data version can see. An input it cannot, such as an external API, needs a `ttl` or
+`cache.never()`, and a SQL input with a `freshness` probe is as current as that probe.
+
+### Long-running analyses
+
+The first call after a change takes as long as the derivation does, and so does every call
+that arrives while it runs. For a derivation that takes minutes:
+
+- **Check your client's tool timeout.** A client that gives up sees an error, but the run
+  carries on in the server. Calling again waits for that run, or returns its result if it
+  has finished, and does not start a second one.
+- **Call it once after each data load**, so the wait happens then and not in the middle of
+  a question.
+- **Split it.** Put the slow step in its own derivation and read it from a cheap one. When
+  a change leaves the slow step's inputs alone, only the cheap one runs.
+- **Probe large SQL inputs.** Every call fingerprints the inputs, and without a `freshness`
+  query that reads the whole result set.
+
+A `ttl` makes a derivation recompute more often, never less: it does not let an old answer
+through while the new one is computed.
+
+### `ttl` and `expire`
+
+Both set the age at which a value is recomputed. `expire` used to bound how long a value
+past its `ttl` could be served during a background refresh. Nothing is served past its
+`ttl` now, so `expire` beside a `ttl` is never reached, and passing both raises a
+`FutureWarning`. Drop `expire`, or raise `ttl` if you want values kept for longer. `expire`
+on its own is a hard ceiling, and is enforced even when the inputs have not changed.
 
 ## The cache CLI
 

@@ -21,6 +21,7 @@ import pickle
 import secrets
 import shutil
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,10 +64,10 @@ def derivation_from_tag(tag: str) -> str | None:
 class CachePolicy:
     """How a derivation's output is cached and invalidated.
 
-    Within ``ttl`` a cached value is served as-is; past ``ttl`` it is served stale
-    while refreshing in the background; past ``expire`` the next read blocks for a
-    fresh recompute and never serves something older. ``expire`` bounds
-    stale-if-error so a perpetually-failing refresh cannot serve stale forever.
+    A cached value is reused while code, parameters and inputs are unchanged and until
+    it reaches :attr:`max_age`; after that the next read recomputes before it returns.
+    ``ttl`` and ``expire`` both set that age. ``expire`` may not be shorter than
+    ``ttl``, so beside a ``ttl`` it is never reached, and passing both warns.
     """
 
     enabled: bool = True
@@ -84,6 +85,22 @@ class CachePolicy:
                 raise ValueError("cache expire must be positive")
             if self.ttl is not None and self.expire < self.ttl:
                 raise ValueError("cache expire must be >= ttl")
+            if self.ttl is not None:
+                # FutureWarning, not DeprecationWarning: Python hides the latter outside
+                # `__main__`, and derivations live in imported modules.
+                warnings.warn(
+                    "cache `expire` has no effect beside `ttl` and combining them is "
+                    "deprecated: a value past its `ttl` is recomputed before it is "
+                    "served, so none reaches `expire`. Drop `expire`, or raise `ttl` "
+                    "to keep serving a value for longer.",
+                    FutureWarning,
+                    stacklevel=4,
+                )
+
+    @property
+    def max_age(self) -> float | None:
+        """The age in seconds at which a value is recomputed, or ``None`` for never."""
+        return self.ttl if self.ttl is not None else self.expire
 
 
 def auto(
