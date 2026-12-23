@@ -50,6 +50,24 @@ from .semantic_model import SemanticModel
 ParamValues = Mapping[str, Any]
 
 
+#: How often a run starts over because a dataset was replaced as it was being read.
+_READ_ATTEMPTS = 3
+
+
+class _DatasetChangedError(DataBindingError):
+    """A dataset's version moved between fingerprinting it and reading it."""
+
+
+@dataclass(frozen=True)
+class VersionedResult:
+    """A result with the exact versions it was computed from."""
+
+    artifact: Artifact
+    data_version: str
+    code_version: str
+    input_versions: dict[str, str]
+
+
 @dataclass(frozen=True)
 class PreviousAnswer:
     """The answer the same code gave before its inputs changed, and which ones did."""
@@ -92,6 +110,22 @@ class Runner:
         to check that a derivation is reproducible before it is certified.
         """
         return self._resolve(name, params or {}, stack=(), fresh=fresh)[0]
+
+    def run_versioned(
+        self, name: str, params: ParamValues | None = None
+    ) -> VersionedResult:
+        """Like :meth:`run`, with the versions the result was computed from.
+
+        Asking for the version separately can name different data, if they change
+        between the two calls.
+        """
+        artifact, _output, plan = self._resolve(name, params or {}, stack=())
+        return VersionedResult(
+            artifact=artifact,
+            data_version=plan.data_version,
+            code_version=plan.code_version,
+            input_versions=dict(plan.input_versions),
+        )
 
     def serve(self, name: str, params: ParamValues | None = None) -> str:
         """Compute ``name`` and render it per its serve contract."""
@@ -213,14 +247,25 @@ class Runner:
         stack: tuple[str, ...],
         *,
         fresh: bool = False,
-    ) -> tuple[Artifact, str]:
+    ) -> tuple[Artifact, str, _Plan]:
+        """The artifact, the version it exposes to consumers, and the plan it ran on."""
+        for _attempt in range(_READ_ATTEMPTS - 1):
+            try:
+                return self._resolve_once(name, params, stack, fresh=fresh)
+            except _DatasetChangedError:
+                continue
+        return self._resolve_once(name, params, stack, fresh=fresh)
+
+    def _resolve_once(
+        self, name: str, params: ParamValues, stack: tuple[str, ...], *, fresh: bool
+    ) -> tuple[Artifact, str, _Plan]:
         plan = self._plan(name, params, stack)
         now = self._clock()
         if plan.policy.enabled and not fresh:
             cached = self._get(plan.data_version)
             if cached is not None and _fresh(cached, now):
                 self._remember(name, plan, cached.computed_at)
-                return cached.artifact, cached.output_version
+                return cached.artifact, cached.output_version, plan
 
         resolved_inputs = plan.materialize_inputs()
         artifact = coerce_artifact(
@@ -247,7 +292,7 @@ class Runner:
                 ),
             )
             self._remember(name, plan, now)
-        return artifact, output_version
+        return artifact, output_version, plan
 
     def _plan(self, name: str, params: ParamValues, stack: tuple[str, ...]) -> _Plan:
         if name in stack:
@@ -273,7 +318,9 @@ class Runner:
             file_inputs[key] = handle
 
         for key, upstream in derivation.derivation_inputs().items():
-            artifact, output_version = self._resolve(upstream.name, {}, (*stack, name))
+            artifact, output_version, _ = self._resolve(
+                upstream.name, {}, (*stack, name)
+            )
             input_versions[f"derivation:{key}"] = output_version
             upstream_inputs[key] = artifact
 
@@ -296,11 +343,19 @@ class Runner:
         def materialize_inputs() -> dict[str, Any]:
             resolved: dict[str, Any] = {}
             for key, (dataset_name, preloaded) in dataset_inputs.items():
-                resolved[key] = (
-                    preloaded
-                    if preloaded is not None
-                    else self._bindings.load_dataset(dataset_name, self._base_dir)
+                if preloaded is not None:
+                    resolved[key] = preloaded
+                    continue
+                resolved[key] = self._bindings.load_dataset(
+                    dataset_name, self._base_dir
                 )
+                # Read after the version, so check that they describe the same data.
+                version, _ = self._bindings.version(dataset_name, self._base_dir)
+                if version != input_versions[f"dataset:{key}"]:
+                    raise _DatasetChangedError(
+                        f"dataset {dataset_name!r} kept changing while it was being "
+                        "read, so no result was saved; run it again"
+                    )
             resolved.update(file_inputs)
             resolved.update(upstream_inputs)
             resolved.update(semantic_inputs)
