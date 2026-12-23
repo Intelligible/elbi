@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from mcp.server import MCPServer
 
 from elbi_cli.authored import AuthoredStore
@@ -563,8 +564,8 @@ def test_verification_is_not_served_with_an_output_it_did_not_check(
 
     result = asyncio.run(server.call_tool("run_eff", {}))
     assert result.structured_content["row_count"] == 3
-    assert result.structured_content["verification"]["status"] == "outdated"
-    assert "verdict" not in result.structured_content["verification"]
+    assert result.structured_content["verification"]["status"] == "failed"
+    assert result.structured_content["verification"]["verdict"] != "sound"
     assert "certificate" not in result.structured_content
     assert any(text.startswith("NOT VERIFIED:") for text in _texts(result))
 
@@ -590,6 +591,20 @@ def _proof_of(result: Any) -> str:
     content = result.structured_content
     verification = content.get("verification", {})
     warned = any(text.startswith("NOT VERIFIED:") for text in _texts(result))
+    if verification.get("status") in {"failed", "outdated"}:
+        assert "certificate" not in content and warned
+        # Ahead of the rows, where a client that cuts long results still shows it.
+        assert next(iter(content)) == "verification"
+        assert verification["message"].startswith("NOT VERIFIED:")
+        return str(verification["status"])
+    if verification.get("status") == "reversed":
+        assert "certificate" not in content and not warned
+        assert next(iter(content)) == "verification"
+        assert verification["message"] in _texts(result)
+        return "reversed"
+    if verification.get("status") == "rechecked":
+        assert "certificate" not in content and not warned
+        return "rechecked"
     if verification.get("verdict") == "sound":
         assert not warned
         if "certificate" not in content:
@@ -597,10 +612,7 @@ def _proof_of(result: Any) -> str:
         cert = verify_certificate(content["certificate"])
         assert cert.data_hash == verification["data_hash"]
         return "certificate"
-    assert "certificate" not in content
-    assert "verdict" not in verification
-    assert verification["status"] == "outdated" and warned
-    return "outdated"
+    raise AssertionError(f"no proof and no warning: {content}")
 
 
 def test_a_running_server_drops_the_proof_when_the_data_change(tmp_path: Path) -> None:
@@ -614,7 +626,7 @@ def test_a_running_server_drops_the_proof_when_the_data_change(tmp_path: Path) -
         assert _CERTIFICATE_META_KEY in read.meta
 
         path.write_text("x,y\n1,5\n", encoding="utf-8")
-        assert _proof_of(await server.call_tool("run_eff", {})) == "outdated"
+        assert _proof_of(await server.call_tool("run_eff", {})) == "failed"
         [read] = await server.read_resource("elbi://derivation/eff")
         assert read.meta is None
 
@@ -637,8 +649,8 @@ def test_proof_survives_a_restart_only_with_its_output(tmp_path: Path) -> None:
 
     assert proof_after_restart() == "certificate"
     path.write_text("x,y\n1,5\n", encoding="utf-8")
-    assert proof_after_restart() == "outdated"
-    assert proof_after_restart() == "outdated"
+    assert proof_after_restart() == "failed"
+    assert proof_after_restart() == "failed"
     path.write_bytes(original)
     assert proof_after_restart() == "certificate"
 
@@ -646,7 +658,7 @@ def test_proof_survives_a_restart_only_with_its_output(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("body", "proof"),
     [
-        ("list(ctx.input('d').rows)[:9]", "outdated"),  # another output
+        ("list(ctx.input('d').rows)[:9]", "failed"),  # another output
         ("[dict(r) for r in ctx.input('d').rows]", "verdict"),  # the same output
     ],
 )
@@ -693,7 +705,7 @@ def test_deleting_and_proposing_again_serves_the_new_proof(tmp_path: Path) -> No
     asyncio.run(scenario())
 
 
-def test_a_contract_verdict_is_dropped_when_the_data_change(tmp_path: Path) -> None:
+def test_a_contract_is_checked_again_when_the_data_change(tmp_path: Path) -> None:
     server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
 
     async def scenario() -> None:
@@ -716,7 +728,7 @@ def test_a_contract_verdict_is_dropped_when_the_data_change(tmp_path: Path) -> N
         assert contract["verdict"] == "sound"
         # `x` is now missing, which the contract forbids.
         (tmp_path / "sound.csv").write_text("x,y\n,5\n", encoding="utf-8")
-        assert _proof_of(await server.call_tool("run_clean", {})) == "outdated"
+        assert _proof_of(await server.call_tool("run_clean", {})) == "failed"
 
     asyncio.run(scenario())
 
@@ -733,7 +745,7 @@ def test_concurrent_calls_never_pair_a_proof_with_other_data(tmp_path: Path) -> 
         proof = _proof_of(result)
         seen.add(proof)
         rows = result.structured_content["row_count"]
-        assert (rows, proof != "outdated") in {(400, True), (1, False)}
+        assert (rows, proof != "failed") in {(400, True), (1, False)}
 
     async def resource() -> None:
         [read] = await server.read_resource("elbi://derivation/eff")
@@ -750,7 +762,206 @@ def test_concurrent_calls_never_pair_a_proof_with_other_data(tmp_path: Path) -> 
             await asyncio.gather(*calls)
 
     asyncio.run(scenario())
-    assert {"certificate", "outdated"} <= seen
+    assert {"certificate", "failed"} <= seen
+
+
+_AMOUNTS = {
+    "specVersion": "1.0",
+    "kind": "DataContract",
+    "fields": [{"name": "amount", "type": "integer", "constraints": {"minimum": 0}}],
+}
+
+
+def _amounts_server(tmp_path: Path, contract: dict[str, Any] | None = None) -> Any:
+    """A server over the ``amounts`` derivation, proposing it if it is not saved yet."""
+    path = tmp_path / "amounts.csv"
+    if not path.exists():
+        path.write_text("id,amount\na,1\nb,2\n", encoding="utf-8")
+    registry = Registry(retriever=Bm25Retriever())
+    store = AuthoredStore(tmp_path / ".elbi" / "authored")
+    store.load_into(registry)
+    bindings = DataBindings(bindings={"d": "amounts.csv", "ids": "ids.csv"})
+    server = build_server(
+        registry,
+        lambda: Runner(
+            registry,
+            executor=RoutingExecutor(sandbox=SubprocessExecutor()),
+            bindings=bindings,
+            base_dir=tmp_path,
+        ),
+        enable_propose=True,
+        authored_store=store,
+    )
+    if "amounts" not in registry:
+        source = (
+            "def amounts(ctx):\n"
+            "    rows = ctx.input('d').rows\n"
+            "    return [{'id': r['id'], 'amount': int(r['amount'])} for r in rows]\n"
+        )
+        args = {
+            "name": "amounts",
+            "source": source,
+            "inputs": ["d"],
+            "contract": contract or _AMOUNTS,
+        }
+        out = _tool_text(asyncio.run(server.call_tool("propose_derivation", args)))
+        assert "certified" in out, out
+    return server
+
+
+def _run_amounts(server: Any) -> Any:
+    return asyncio.run(server.call_tool("run_amounts", {}))
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_new_data_that_break_a_saved_check_name_it(
+    tmp_path: Path, restart: bool
+) -> None:
+    server = _amounts_server(tmp_path)
+    assert _run_amounts(server).structured_content["verification"]["contract"][
+        "verdict"
+    ] == ("sound")
+    path = tmp_path / "amounts.csv"
+    path.write_text("id,amount\na,1\nb,-5\n", encoding="utf-8")
+    if restart:
+        server = _amounts_server(tmp_path)
+
+    result = _run_amounts(server)
+    assert _proof_of(result) == "failed"
+    assert result.structured_content["rows"][1]["amount"] == -5
+    [warning] = [text for text in _texts(result) if text.startswith("NOT VERIFIED:")]
+    assert "amount.range: range: 1/2 invalid" in warning
+    assert "amount.type" not in warning  # that one holds
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_new_data_that_pass_the_saved_checks_are_served_as_checked(
+    tmp_path: Path, restart: bool
+) -> None:
+    server = _amounts_server(tmp_path)
+    path = tmp_path / "amounts.csv"
+    path.write_text("id,amount\na,1\nb,5\nc,6\n", encoding="utf-8")
+    if restart:
+        server = _amounts_server(tmp_path)
+    result = _run_amounts(server)
+    assert _proof_of(result) == "rechecked"
+    contract = result.structured_content["verification"]["contract"]
+    assert (contract["verdict"], contract["rowCount"]) == ("sound", 3)
+
+
+def test_a_claim_is_checked_again_on_new_data(tmp_path: Path) -> None:
+    _propose_certified_effect(tmp_path)
+    path = tmp_path / "sound.csv"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")  # one row fewer
+    result = asyncio.run(_effect_server(tmp_path).call_tool("run_eff", {}))
+    assert _proof_of(result) == "rechecked"
+    assert result.structured_content["verification"]["verdict"] == "sound"
+
+
+def test_an_effect_that_reversed_is_not_passed_off_as_checked(tmp_path: Path) -> None:
+    """The claim names two columns and no direction, so either sign satisfies it."""
+    _propose_certified_effect(tmp_path)
+    path = tmp_path / "sound.csv"
+    header, *rows = path.read_text(encoding="utf-8").splitlines()
+    pairs = [row.split(",") for row in rows]
+    flipped = [f"{x},{-float(y)}" for x, y in pairs]
+    path.write_text("\n".join([header, *flipped]) + "\n", encoding="utf-8")
+    result = asyncio.run(_effect_server(tmp_path).call_tool("run_eff", {}))
+    assert _proof_of(result) == "reversed"
+    [warning] = [t for t in _texts(result) if t.startswith("EFFECT REVERSED:")]
+    now = result.structured_content["verification"]["estimate"]
+    assert f"The estimate was {-now:.4g} and is now {now:.4g}." in warning
+
+
+def test_a_record_saved_without_its_contract_is_not_called_checked(
+    tmp_path: Path,
+) -> None:
+    """Records written before contracts were stored hold only the old verdict."""
+    _amounts_server(tmp_path)
+    sidecar = tmp_path / ".elbi" / "authored" / "amounts.yaml"
+    record = yaml.safe_load(sidecar.read_text(encoding="utf-8"))
+    del record["contract"]
+    sidecar.write_text(yaml.safe_dump(record), encoding="utf-8")
+    path = tmp_path / "amounts.csv"
+    path.write_text("id,amount\na,1\nb,-5\n", encoding="utf-8")
+    assert _proof_of(_run_amounts(_amounts_server(tmp_path))) == "outdated"
+
+
+def test_passing_the_claim_alone_does_not_cover_a_lost_contract(tmp_path: Path) -> None:
+    server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
+    field = {"name": "x", "type": "string", "constraints": {"required": True}}
+    args = {
+        "name": "eff",
+        "source": "def eff(ctx):\n    return list(ctx.input('d').rows)\n",
+        "inputs": ["d"],
+        "claim": {"x": "x", "y": "y"},
+        "contract": {**_AMOUNTS, "fields": [field]},
+    }
+    asyncio.run(server.call_tool("delete_derivation", {"name": "eff"}))
+    out = _tool_text(asyncio.run(server.call_tool("propose_derivation", args)))
+    assert "certified" in out, out
+    path = tmp_path / "sound.csv"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+
+    def proof_after_restart() -> str:
+        server = _effect_server(tmp_path)
+        return _proof_of(asyncio.run(server.call_tool("run_eff", {})))
+
+    assert proof_after_restart() == "rechecked"
+    sidecar = tmp_path / ".elbi" / "authored" / "eff.yaml"
+    record = yaml.safe_load(sidecar.read_text(encoding="utf-8"))
+    del record["contract"]
+    sidecar.write_text(yaml.safe_dump(record), encoding="utf-8")
+    assert proof_after_restart() == "outdated"
+
+
+def test_a_check_that_crashes_leaves_the_answer_unverified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = _amounts_server(tmp_path)
+
+    def crash(*_args: object) -> None:
+        raise RuntimeError("unforeseen")
+
+    monkeypatch.setattr("elbi_cli.serving.check_output", crash)
+    path = tmp_path / "amounts.csv"
+    path.write_text("id,amount\na,1\nb,5\n", encoding="utf-8")
+    result = _run_amounts(server)
+    assert _proof_of(result) == "outdated"
+    assert result.structured_content["rows"][1]["amount"] == 5
+
+
+def test_a_recheck_runs_once_per_output_unless_it_reads_another_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from elbi_cli import serving
+
+    calls: list[int] = []
+    check = serving.check_output
+
+    def counted(*args: Any) -> Any:
+        calls.append(1)
+        return check(*args)
+
+    monkeypatch.setattr(serving, "check_output", counted)
+    (tmp_path / "one").mkdir()
+    server = _amounts_server(tmp_path / "one")
+    path = tmp_path / "one" / "amounts.csv"
+    path.write_text("id,amount\na,1\nb,5\n", encoding="utf-8")
+    assert [_proof_of(_run_amounts(server)) for _ in range(3)] == ["rechecked"] * 3
+    assert len(calls) == 1
+
+    two = tmp_path / "two"
+    two.mkdir()
+    (two / "ids.csv").write_text("id\na\nb\n", encoding="utf-8")
+    key = {"fields": ["id"], "reference": {"resource": "ids", "fields": ["id"]}}
+    server = _amounts_server(two, {**_AMOUNTS, "table": {"foreignKeys": [key]}})
+    (two / "amounts.csv").write_text("id,amount\na,1\nb,5\n", encoding="utf-8")
+    assert _proof_of(_run_amounts(server)) == "rechecked"
+    (two / "ids.csv").write_text("id\na\n", encoding="utf-8")  # b is gone
+    assert _proof_of(_run_amounts(server)) == "failed"
 
 
 def test_reload_drops_a_tampered_stored_certificate(tmp_path: Path) -> None:

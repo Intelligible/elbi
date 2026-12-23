@@ -107,10 +107,19 @@ A served, certified derivation also carries its signed
 export what it received without a separate fetch.
 
 A verification is about one output. When the data change and the recomputed output differs
-from the one the oracle checked, the result is served without its certificate,
-`structuredContent.verification.status` reads `outdated`, and a text block starting with
-`NOT VERIFIED:` says so. To verify it on the current data, remove the derivation with
-`delete_derivation` and propose it again.
+from the one that was checked, the saved checks (the claim, the data contract, or both) run
+again on the new output. The certificate is left out, since it was issued for the earlier one.
+`structuredContent.verification.status` says what happened:
+
+| Status | Meaning |
+|---|---|
+| `rechecked` | The new output passes the same checks. |
+| `reversed` | It passes them, but the estimated effect now has the opposite sign. A claim names columns and no direction, so both pass. `message` gives both estimates. |
+| `failed` | It does not. `message` names each check that did not pass. |
+| `outdated` | The checks could not be run again. This includes a data contract saved by elbi 0.2.0 or earlier, which was not stored. Remove the derivation with `delete_derivation` and propose it again. |
+
+The result is still served in every case. With `failed` or `outdated`, a text block starts with
+`NOT VERIFIED:`. With `reversed`, one starts with `EFFECT REVERSED:`.
 
 ## Connecting a client
 

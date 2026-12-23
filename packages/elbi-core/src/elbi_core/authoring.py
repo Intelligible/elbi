@@ -326,6 +326,47 @@ def _reproducible(a: Any, b: Any, *, rtol: float = 1e-4, atol: float = 1e-8) -> 
     return bool(a == b)
 
 
+@dataclass(frozen=True)
+class OutputCheck:
+    """A derivation's saved checks, run on one output.
+
+    ``attestation`` has the shape a verified proposal is stored with. ``problems`` names
+    each check that did not pass; none means they all did.
+    """
+
+    attestation: dict[str, Any]
+    problems: tuple[str, ...] = ()
+
+
+def check_output(
+    runner: Runner, derivation: Derivation, artifact: Artifact
+) -> OutputCheck | None:
+    """Run the claim and contract checks a derivation declares on ``artifact``.
+
+    The same checks a proposal must pass to be certified, for an output computed since.
+    None when the derivation declares nothing to check.
+    """
+    verdict, detail, attestation = _oracle_check(derivation, artifact)
+    cverdict, cdetail, cattest = _contract_check(runner, derivation, artifact)
+    if verdict is None and cverdict is None:
+        return None
+    merged = dict(attestation or {})
+    if cattest is not None:
+        merged["contract"] = cattest
+    problems: list[str] = []
+    for part_verdict, part_detail, results in (
+        (verdict, detail, (attestation or {}).get("checks", [])),
+        (cverdict, cdetail, (cattest or {}).get("clauses", [])),
+    ):
+        if _sound(part_verdict):
+            continue
+        failed = [
+            f"{c['name']}: {c['detail']}" for c in results if c["verdict"] != "sound"
+        ]
+        problems.extend(failed or [f"{part_verdict}: {part_detail}"])
+    return OutputCheck(attestation=merged, problems=tuple(problems))
+
+
 def _oracle_check(
     derivation: Derivation, artifact: Artifact
 ) -> tuple[str | None, str | None, dict[str, Any] | None]:

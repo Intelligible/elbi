@@ -111,7 +111,7 @@ from elbi_core.tracking import CertifiedRun, RunLog, run_from_author
 from elbi_core.tracking.mlflow import emit_run
 
 from .authored import SERVE_BUILDERS, AuthoredStore
-from .serving import ServeOutcome, Serving
+from .serving import Served, ServeOutcome, Serving
 
 logger = logging.getLogger(__name__)
 
@@ -516,12 +516,11 @@ def _register(
         return
     name = derivation.name
     description = _describe(derivation)
+    proof_of = _Prover(derivation, serving, attestation, certificate)
 
     if derivation.params:
         server.tool(name=tool_name(name), description=description, annotations=READS)(
-            _build_param_tool(
-                name, derivation.params, serving, attestation, certificate
-            )
+            _build_param_tool(name, derivation.params, serving, proof_of)
         )
         return
 
@@ -530,7 +529,7 @@ def _register(
     async def read() -> str:
         # A resource read returns the full rendering, not the trimmed preview.
         outcome = await _serve_or_refuse(serving, name)
-        proof = await _proof(outcome, attestation, certificate)
+        proof = await proof_of(outcome)
         # The SDK reads `meta` off the resource as soon as this returns, with no await
         # between, so concurrent reads cannot pick up each other's.
         resource.meta = (
@@ -554,9 +553,7 @@ def _register(
 
     async def run() -> CallToolResult:
         outcome = await _serve_or_refuse(serving, name)
-        return _tool_result(
-            outcome, name, await _proof(outcome, attestation, certificate)
-        )
+        return _tool_result(outcome, name, await proof_of(outcome))
 
     run.__name__ = tool_name(name)
     run.__doc__ = f"Run the {name} derivation and return its served output."
@@ -567,16 +564,13 @@ def _build_param_tool(
     name: str,
     params: dict[str, Param] | Any,
     serving: Serving,
-    attestation: dict[str, Any] | None = None,
-    certificate: dict[str, Any] | None = None,
+    proof_of: _Prover,
 ) -> Callable[..., Any]:
     """Build an async tool whose signature mirrors the declared parameters."""
 
     async def run(**kwargs: Any) -> CallToolResult:
         outcome = await _serve_or_refuse(serving, name, kwargs)
-        return _tool_result(
-            outcome, name, await _proof(outcome, attestation, certificate)
-        )
+        return _tool_result(outcome, name, await proof_of(outcome))
 
     signature_params: list[inspect.Parameter] = []
     for pname, spec in params.items():
@@ -611,48 +605,121 @@ def _build_param_tool(
 class _Proof:
     """What verification can be served beside one particular output.
 
-    ``outdated`` is set when a verification exists but was earned on a different output.
+    ``warning`` is set when the output has not passed the derivation's checks, or has
+    passed them with the opposite effect.
     """
 
-    attestation: dict[str, Any] | None = None
+    verification: dict[str, Any] | None = None
     certificate: dict[str, Any] | None = None
-    outdated: dict[str, Any] | None = None
+    warning: str | None = None
 
 
-async def _proof(
-    outcome: ServeOutcome,
-    attestation: dict[str, Any] | None,
-    certificate: dict[str, Any] | None,
-) -> _Proof:
-    """Keep the stored verification only if it is about the output being served.
+class _Prover:
+    """Pairs each output of one derivation with a verification that is about it.
 
-    The oracle checks one output, and a recompute can produce another. A verdict holds
-    for the output whose hash it recorded; a certificate also names the data and code it
-    was issued for, so it needs that exact version as well.
+    The oracle checks one output, and a recompute can produce another. The stored
+    verdict holds for the output whose hash it recorded; on any other, the saved checks
+    run again. A certificate also names the data and code it was issued for, so it needs
+    that exact version as well.
     """
-    served = outcome.served
-    if attestation is None or served is None:
-        return _Proof()
-    checked = [
-        part["data_hash"]
-        for part in (attestation, attestation.get("contract") or {})
-        if part.get("data_hash")
-    ]
-    output_hash = await asyncio.to_thread(lambda: served.output_hash)
-    if not checked or any(data_hash != output_hash for data_hash in checked):
-        return _Proof(
-            outdated={
-                "status": "outdated",
-                "verified_data_hash": checked[0] if checked else None,
-                "served_data_hash": output_hash,
-            }
+
+    def __init__(
+        self,
+        derivation: Derivation,
+        serving: Serving,
+        attestation: dict[str, Any] | None,
+        certificate: dict[str, Any] | None,
+    ) -> None:
+        self._name = derivation.name
+        self._serving = serving
+        # A foreign key is checked against another table, which can change while this
+        # output does not, so that check is never reused.
+        contract = derivation.contract
+        self._reusable = contract is None or not contract.table.foreign_keys
+        self._rechecked: tuple[str, _Proof] | None = None
+        self._attestation = attestation
+        self._certificate = certificate
+
+    async def __call__(self, outcome: ServeOutcome) -> _Proof:
+        attestation, served = self._attestation, outcome.served
+        if attestation is None or served is None:
+            return _Proof()
+        checked = [
+            part["data_hash"]
+            for part in (attestation, attestation.get("contract") or {})
+            if part.get("data_hash")
+        ]
+        output_hash = await asyncio.to_thread(lambda: served.output_hash)
+        if not checked or any(data_hash != output_hash for data_hash in checked):
+            known = self._rechecked
+            if known is not None and known[0] == output_hash:
+                return known[1]
+            proof = await self._recheck(
+                served,
+                {
+                    "verified_data_hash": checked[0] if checked else None,
+                    "served_data_hash": output_hash,
+                },
+            )
+            if self._reusable:
+                self._rechecked = (output_hash, proof)
+            return proof
+        certificate = self._certificate
+        if (
+            certificate is not None
+            and certificate["certificate"]["derivation_version"] != outcome.version
+        ):
+            certificate = None
+        return _Proof(attestation, certificate)
+
+    async def _recheck(self, served: Served, hashes: dict[str, Any]) -> _Proof:
+        """Run the saved checks on an output they have not seen."""
+        try:
+            check = await self._serving.check(self._name, served)
+        except Exception:
+            # New data can break a check in ways its author did not foresee. The answer
+            # is still served, as unverified.
+            logger.warning("could not recheck %r", self._name, exc_info=True)
+            check = None
+        # A record written before contracts were stored cannot be checked in full.
+        lost = "contract" in (self._attestation or {}) and (
+            check is not None and "contract" not in check.attestation
         )
-    if (
-        certificate is not None
-        and certificate["certificate"]["derivation_version"] != outcome.version
-    ):
-        certificate = None
-    return _Proof(attestation, certificate)
+        if check is None or (lost and not check.problems):
+            warning = (
+                "NOT VERIFIED: this derivation's conclusion was verified on an earlier "
+                "output, the output has changed since, and its checks could not be run "
+                "again. To verify it on the current data, remove it with "
+                "delete_derivation and propose it again."
+            )
+            return _Proof(
+                {"status": "outdated", "message": warning, **hashes}, warning=warning
+            )
+        if check.problems:
+            warning = (
+                "NOT VERIFIED: the output has changed since this derivation was "
+                "verified, and it does not pass the same checks now. Tell the user "
+                f"which checks failed: {'; '.join(check.problems)}"
+            )
+            return _Proof(
+                {"status": "failed", "message": warning, **check.attestation},
+                warning=warning,
+            )
+        before = (self._attestation or {}).get("estimate")
+        now = check.attestation.get("estimate")
+        if before is not None and now is not None and before * now < 0:
+            # A claim names the columns and not a direction, so both signs pass.
+            warning = (
+                "EFFECT REVERSED: the output has changed since this derivation was "
+                f"verified. The estimate was {before:.4g} and is now {now:.4g}. It "
+                "passes the same checks, but anything concluded from its direction "
+                "no longer holds. Tell the user."
+            )
+            return _Proof(
+                {"status": "reversed", "message": warning, **check.attestation},
+                warning=warning,
+            )
+        return _Proof({"status": "rechecked", **check.attestation})
 
 
 def _tool_result(outcome: ServeOutcome, name: str, proof: _Proof) -> CallToolResult:
@@ -664,26 +731,16 @@ def _tool_result(outcome: ServeOutcome, name: str, proof: _Proof) -> CallToolRes
     under ``structuredContent.verification`` and its signed certificate under
     ``structuredContent.certificate`` so any client can trust and export the result.
 
-    A result whose verification was earned on an earlier output says so in its own text
-    block, so the result's text stays parseable. So does what is known about its
-    freshness, which also leads ``structuredContent``: some clients show the model only
-    that, and cut long results from the end.
+    A result with a warning about its checks says so in its own text block, so the
+    result's text stays parseable. So does what is known about its freshness. Both also
+    lead ``structuredContent``: some clients show the model only that, and cut long
+    results from the end.
     """
     content: list[ContentBlock] = [
         TextContent(type="text", text=outcome.preview or outcome.text)
     ]
-    if proof.outdated is not None:
-        content.append(
-            TextContent(
-                type="text",
-                text=(
-                    "NOT VERIFIED: this derivation's conclusion was verified on an "
-                    "earlier output, and the output has changed since. To verify it "
-                    "on the current data, remove it with delete_derivation and "
-                    "propose it again."
-                ),
-            )
-        )
+    if proof.warning is not None:
+        content.append(TextContent(type="text", text=proof.warning))
     if outcome.freshness is not None:
         content.append(
             TextContent(type="text", text=json.dumps(outcome.freshness, default=str))
@@ -698,19 +755,15 @@ def _tool_result(outcome: ServeOutcome, name: str, proof: _Proof) -> CallToolRes
                 mime_type="application/json",
             )
         )
+    leading: dict[str, Any] = {}
     extras: dict[str, Any] = {}
-    if proof.attestation is not None:
-        extras["verification"] = proof.attestation
+    if proof.verification is not None:
+        (leading if proof.warning else extras)["verification"] = proof.verification
     if proof.certificate is not None:
         extras["certificate"] = proof.certificate
-    if proof.outdated is not None:
-        extras["verification"] = proof.outdated
-    leading = {"freshness": outcome.freshness} if outcome.freshness else {}
-    structured = (
-        {**leading, **(outcome.structured or {}), **extras}
-        if (outcome.structured or extras)
-        else None
-    )
+    if outcome.freshness and (outcome.structured or leading or extras):
+        leading["freshness"] = outcome.freshness
+    structured = {**leading, **(outcome.structured or {}), **extras} or None
     return CallToolResult(content=content, structured_content=structured)
 
 
