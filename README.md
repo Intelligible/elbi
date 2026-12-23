@@ -12,9 +12,22 @@
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
 </p>
 
-**Give your agent an empirical memory.**
+**Your AI should remember what it learns from data.**
 
-*Dig deeper. Build on what you find.*
+A saved answer goes out of date when the data move. elbi saves your agent's analyses as code, reuses them across sessions, and recomputes them when the data change.
+
+<p align="center"><img alt="A terminal runs demo.py. A first session computes a 2.83% trim. A new session gets the saved result back. TTD falls 21.9%, and the next call answers 9.23%. Every check passes." src="./docs/assets/demo-fresh-answer.gif" width="720"></p>
+
+**Try it with your coding agent.** Paste this:
+
+```text
+Clone https://github.com/Intelligible/elbi and run `uv run examples/03_stale_skill/demo.py`.
+Tell me what each step checked, whether it passed, and how the answer changed with the data.
+```
+
+The demo analyzes a made-up portfolio on real prices, in a temporary folder. It exits with an error if elbi ever returns an answer older than the data. [Read the script](./examples/03_stale_skill/demo.py), or see [what we have tested and what we haven't](./docs/evidence.md).
+
+## What elbi is
 
 elbi is an open-source data-science harness for the agent you already use. With elbi, your agent can save what it learns from your data as a *derivation*, so later sessions and any agent you connect can dig deeper and build on it. Derivations are Python functions, so you can read how a finding was computed and fix or delete any of them. Each one is tied to the data it ran on, and elbi recomputes it on the next run after those data change. elbi also includes a local environment for notebooks and SQL, with AutoML on top.
 
