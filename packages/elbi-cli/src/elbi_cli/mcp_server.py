@@ -105,7 +105,7 @@ from elbi_core.config import ColumnSpec, DatasetSpec
 from elbi_core.data import Table
 from elbi_core.errors import CertificateError, DataBindingError, ElbiError
 from elbi_core.retrieval import CachedEmbedder
-from elbi_core.tracking import CertifiedRun, RunLog, run_from_author
+from elbi_core.tracking import UNVERIFIED, CertifiedRun, RunLog, run_from_author
 from elbi_core.tracking.mlflow import emit_run
 
 from .authored import SERVE_BUILDERS, AuthoredStore
@@ -407,6 +407,11 @@ def build_server(
                         derivation.name,
                         exc,
                     )
+                    certificate = None
+                if certificate is not None and (
+                    certificate["certificate"]["verdict"] == UNVERIFIED
+                ):
+                    # A signed envelope with no verdict in it certifies nothing.
                     certificate = None
             _register(server, derivation, serving, attestation, certificate)
     _register_search(server, registry)
@@ -2232,7 +2237,9 @@ def _register_propose(
         # The certificate is persisted so a restart re-serves the identical bytes.
         run = run_from_author(outcome)
         certificate = (
-            issuer.issue(run) if issuer is not None and run is not None else None
+            issuer.issue(run)
+            if issuer is not None and run is not None and run.verdict != UNVERIFIED
+            else None
         )
         if authored_store is not None:
             authored_store.save(outcome.derivation, attestation, certificate)

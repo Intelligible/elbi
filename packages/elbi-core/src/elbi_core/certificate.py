@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .errors import CertificateError
-from .tracking.run import CertifiedRun, Check
+from .tracking.run import UNVERIFIED, CertifiedRun, Check
 from .versioning import canonical_json
 
 if TYPE_CHECKING:
@@ -235,10 +235,17 @@ def certificate_from_run(
 ) -> Certificate:
     """Build a certificate from a certified run, recomputing nothing.
 
+    Raises :class:`CertificateError` for a run with no verdict: a derivation that only
+    ran, with no claim or contract checked, has nothing to certify.
+
     ``issued_at`` defaults to the run's own ``created_at`` so re-issuing the same
     run yields byte-identical bytes (and, with Ed25519, an identical signature).
     ``skipped`` overrides the run's skipped names when a caller holds the reasons.
     """
+    if run.verdict == UNVERIFIED:
+        raise CertificateError(
+            f"derivation {run.name!r} has no verified claim to certify"
+        )
     resolved_skipped = skipped or tuple((name, "") for name in run.skipped)
     return Certificate(
         derivation=run.name,
