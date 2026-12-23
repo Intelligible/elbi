@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 #: The check tuple carried per gate: (name, verdict, one-line detail).
 Check = tuple[str, str, str]
 
+#: The verdict of a run that executed cleanly but declared nothing to check.
+UNVERIFIED = "unverified"
+
 
 def now_iso() -> str:
     """The current time as an ISO 8601 UTC string (the run's event time)."""
@@ -146,7 +149,7 @@ def run_from_author(
     derivation = outcome.derivation
     result = outcome.result
     attestation = result.oracle_attestation or result.contract_attestation or {}
-    verdict = result.oracle_verdict or result.contract_verdict or "unverified"
+    verdict = result.oracle_verdict or result.contract_verdict or UNVERIFIED
     return CertifiedRun(
         name=derivation.name,
         derivation_version=result.data_version or "",

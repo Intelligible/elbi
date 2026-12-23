@@ -37,6 +37,7 @@ from elbi_core import (
     serve,
     verify_certificate,
 )
+from elbi_core.certificate import Certificate
 from elbi_core.config import ColumnSpec, DataBindings, DatasetSpec
 from elbi_core.tracking import JsonlRunLog
 
@@ -558,6 +559,39 @@ def test_reload_drops_a_tampered_stored_certificate(tmp_path: Path) -> None:
     )
     resources = {r.name: r for r in asyncio.run(reloaded.list_resources())}
     assert resources["eff"].meta is None
+
+
+def test_a_claimless_proposal_gets_no_certificate(tmp_path: Path) -> None:
+    server, store, registry, bindings = _propose_certified_effect(tmp_path)
+    args = {
+        "name": "plain",
+        "source": "def plain(ctx):\n    return [{'n': len(ctx.input('d').rows)}]\n",
+        "inputs": ["d"],
+    }
+    asyncio.run(server.call_tool("propose_derivation", args))
+    record = store.read("plain")
+    assert record is not None and "certificate" not in record
+    result = asyncio.run(server.call_tool("run_plain", {}))
+    assert result.structured_content == {"rows": [{"n": 400}], "row_count": 1}
+
+    # A sidecar that already holds a signed certificate with no verdict.
+    issuer = load_issuer(tmp_path / ".elbi", issuer="tester@example.com")
+    envelope = store.read("eff")["certificate"]
+    payload = Certificate.from_payload(
+        {**envelope["certificate"], "derivation": "plain", "verdict": "unverified"}
+    )
+    store.save(registry.get("plain"), certificate=issuer.sign(payload))
+    fresh = Registry(retriever=Bm25Retriever())
+    store.load_into(fresh)
+    restarted = build_server(
+        fresh,
+        lambda: Runner(fresh, bindings=bindings, base_dir=tmp_path),
+        authored_store=store,
+        issuer=issuer,
+    )
+    resources = {r.name: r for r in asyncio.run(restarted.list_resources())}
+    assert resources["plain"].meta is None
+    assert resources["eff"].meta is not None
 
 
 def test_verify_analysis_through_mcp() -> None:
