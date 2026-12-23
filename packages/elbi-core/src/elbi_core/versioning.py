@@ -9,10 +9,12 @@ that recomputes to the same output does not invalidate its children.
 from __future__ import annotations
 
 import ast
+import dis
 import hashlib
 import importlib.metadata
 import inspect
 import json
+import re
 import sys
 import textwrap
 import types
@@ -22,6 +24,10 @@ from pathlib import Path
 from typing import Any
 
 _CHUNK = 1 << 20  # 1 MiB
+# The memory address in a default ``repr``, which differs from process to process.
+_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
+# The instructions that can read a module global. The last two are for class bodies.
+_GLOBAL_LOADS = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS"})
 
 
 def hash_bytes(data: bytes) -> str:
@@ -129,7 +135,7 @@ def _code_version(fn: Callable[..., Any], seen: set[int]) -> str:
     parts = [_own_fingerprint(fn), py, *_global_value_parts(global_ns)]
     for callee in _referenced_callables(fn, {**global_ns, **closure_ns}):
         if isinstance(callee, types.CodeType):
-            parts.append(repr((callee.co_code, callee.co_consts)))
+            parts.append(_code_repr(callee))
         elif isinstance(callee, type):
             parts.append(_type_version(callee, seen))
         elif _is_user_function(callee):
@@ -170,9 +176,8 @@ def _own_fingerprint(fn: Callable[..., Any]) -> str:
         body = ast.dump(tree, annotate_fields=True, include_attributes=False)
     except (OSError, TypeError, SyntaxError):
         # REPL/exec/C: no source; fall back to the (less stable) code object.
-        code = fn.__code__
-        body = repr((code.co_code, code.co_consts, code.co_names))
-    defaults = repr(
+        body = _code_repr(fn.__code__)
+    defaults = _default_repr(
         (getattr(fn, "__defaults__", None), getattr(fn, "__kwdefaults__", None))
     )
     return f"{body}\0{defaults}"
@@ -183,16 +188,37 @@ def _referenced_namespaces(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The module globals and the closure nonlocals a function references, by name.
 
+    Globals include those named only in nested code (an inner function, a lambda, a
+    comprehension), since the result depends on them just the same. They are sorted by
+    name so the version does not depend on the order they were found in.
+
     Returned separately because they are treated differently: global *values* are
     folded into the version, while nonlocals are not (a nonlocal may be mutated by the
     compute mid-run). Both, however, serve as roots for attribute and callee resolution.
     Both empty when ``fn`` is not a plain Python function.
     """
     try:
-        closure_vars = inspect.getclosurevars(fn)
+        nonlocals = dict(inspect.getclosurevars(fn).nonlocals)
     except (TypeError, ValueError, OSError):  # not a plain Python function
         return {}, {}
-    return dict(closure_vars.globals), dict(closure_vars.nonlocals)
+    module_ns = fn.__globals__
+    names = sorted(_global_names(fn.__code__))
+    return {name: module_ns[name] for name in names if name in module_ns}, nonlocals
+
+
+def _global_names(code: types.CodeType) -> set[str]:
+    """Names that ``code``, or any code nested in it, looks up in the module."""
+    names = {
+        instruction.argval
+        for instruction in dis.get_instructions(code)
+        if instruction.opname in _GLOBAL_LOADS
+        # Every class body reads the module's own name, which is not logic.
+        and (instruction.opname, instruction.argval) != ("LOAD_NAME", "__name__")
+    }
+    for const in code.co_consts:
+        if isinstance(const, types.CodeType):
+            names |= _global_names(const)
+    return names
 
 
 def _referenced_callables(
@@ -302,6 +328,38 @@ def _stable_repr(value: Any) -> str:
         items = sorted((repr(k), _stable_repr(v)) for k, v in value.items())
         return "{" + ",".join(f"{k}:{v}" for k, v in items) + "}"
     return _opaque(type(value))
+
+
+def _code_repr(code: types.CodeType) -> str:
+    """A code object's logic, rendered identically in every process.
+
+    ``repr`` of a code object carries its memory address, and that of a frozenset
+    constant (``x in {"a", "b"}``) its hash order, so constants are rendered one by one.
+    """
+    consts = [
+        _code_repr(const) if isinstance(const, types.CodeType) else _default_repr(const)
+        for const in code.co_consts
+    ]
+    return repr((code.co_code, consts, code.co_names))
+
+
+def _default_repr(value: Any) -> str:
+    """A parameter default or code constant, rendered identically in every process.
+
+    Containers render by content. Anything else keeps its ``repr``, so a changed
+    ``Decimal`` or date default is seen, minus the memory address that a bare object's
+    ``repr`` carries.
+    """
+    if isinstance(value, list | tuple):
+        return "[" + ",".join(_default_repr(v) for v in value) + "]"
+    if isinstance(value, set | frozenset):
+        return "{" + ",".join(sorted(_default_repr(v) for v in value)) + "}"
+    if isinstance(value, dict):
+        items = sorted((_default_repr(k), _default_repr(v)) for k, v in value.items())
+        return "{" + ",".join(f"{k}:{v}" for k, v in items) + "}"
+    if isinstance(value, str | bytes):
+        return repr(value)
+    return _ADDRESS.sub("", repr(value))
 
 
 def _is_user_function(obj: Any) -> bool:

@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -323,3 +328,112 @@ def test_inputs_version_tracks_data_and_ignores_order() -> None:
     a = versioning.inputs_version({"dataset:a": "v1", "dataset:b": "v2"})
     assert a == versioning.inputs_version({"dataset:b": "v2", "dataset:a": "v1"})
     assert a != versioning.inputs_version({"dataset:a": "v1", "dataset:b": "v3"})
+
+
+_STABILITY_MODULE = """
+import math
+import statistics
+
+SCALE = 2
+LIMITS = {"a", "b", "c", "d"}
+MARKER = object()
+
+def helper(x):
+    return x * SCALE
+
+def other(x):
+    return x + 1
+
+def many_names(ctx):
+    return math.sqrt(statistics.fmean([helper(1), other(2)])) + len(LIMITS)
+
+def nested(ctx):
+    def outer(x):
+        return [y for y in range(3) if (lambda z: helper(z))(y)]
+    return outer(1)
+
+def membership(ctx):
+    return (lambda k: k in {"alpha", "beta", "gamma", "delta"})("alpha")
+
+def sentinel_default(ctx, missing=MARKER, among=frozenset({"p", "q", "r", "s"})):
+    return missing
+
+exec("def sourceless(ctx): return (lambda: (lambda k: k in {'u', 'v', 'w'}))()('u')")
+"""
+
+
+def test_code_version_is_the_same_in_every_process(tmp_path: Path) -> None:
+    """A restart must not look like a code change, or nothing saved is ever reused."""
+    (tmp_path / "stability_probe.py").write_text(_STABILITY_MODULE)
+    names = ["many_names", "nested", "membership", "sentinel_default", "sourceless"]
+    script = (
+        "import json, stability_probe as m\n"
+        "from elbi_core.versioning import code_version\n"
+        f"print(json.dumps({{n: code_version(getattr(m, n)) for n in {names}}}))"
+    )
+    path = os.pathsep.join([str(tmp_path), *(p for p in sys.path if p)])
+    runs = []
+    for seed in range(5):
+        env = {**os.environ, "PYTHONPATH": path, "PYTHONHASHSEED": str(seed)}
+        # Allocate a different amount first, so equal addresses cannot hide a problem.
+        shifted = f"pad = [object() for _ in range({seed} * 9973)]\n{script}"
+        done = subprocess.run(
+            [sys.executable, "-c", shifted],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        runs.append(json.loads(done.stdout))
+    unstable = [n for n in names if len({run[n] for run in runs}) > 1]
+    assert unstable == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def compute(ctx):\n    def inner(x):\n        return rule(x)\n"
+        "    return inner(1)\n",
+        "def compute(ctx):\n    return sum(rule(x) for x in [1])\n",
+        "def compute(ctx):\n    return (lambda x: rule(x))(1)\n",
+        "def compute(ctx):\n    class Box:\n        value = rule(1)\n"
+        "    return Box.value\n",
+    ],
+    ids=["inner-function", "generator", "lambda", "class-body"],
+)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("def rule(x):\n    return x * 1\n", "def rule(x):\n    return x * 2\n"),
+        (
+            "LIMIT = 1\ndef rule(x):\n    return x * LIMIT\n",
+            "LIMIT = 2\ndef rule(x):\n    return x * LIMIT\n",
+        ),
+    ],
+    ids=["helper-body", "helper-constant"],
+)
+def test_code_version_tracks_a_helper_used_only_in_nested_code(
+    tmp_path: Path, body: str, before: str, after: str
+) -> None:
+    """Missing this edit would serve the old answer as current."""
+    versions = []
+    for i, helper in enumerate([before, after, before]):
+        path = tmp_path / f"nested_{i}.py"
+        path.write_text(helper + body)
+        versions.append(code_version(_load(path).compute))
+    assert versions[0] != versions[1]
+    assert versions[0] == versions[2]
+
+
+def test_code_version_tracks_a_changed_default() -> None:
+    """Dropping the address from a default's repr must not drop its value."""
+
+    def make(default: object) -> Callable[..., object]:
+        def compute(ctx: object, value: object = default) -> object:
+            return value
+
+        return compute
+
+    assert code_version(make(Decimal("1.0"))) != code_version(make(Decimal("2.0")))
+    assert code_version(make({"a": 1})) != code_version(make({"a": 2}))
+    assert code_version(make(object())) == code_version(make(object()))
