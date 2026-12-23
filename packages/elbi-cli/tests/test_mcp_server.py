@@ -530,6 +530,229 @@ def test_certificate_survives_restart_verbatim(tmp_path: Path) -> None:
     verify_certificate(before["certificate"])  # still valid
 
 
+def _texts(result: Any) -> list[str]:
+    return [block.text for block in result.content if block.type == "text"]
+
+
+def _effect_server(tmp_path: Path) -> MCPServer:
+    """A restarted server over the persisted ``eff`` derivation."""
+    registry = Registry(retriever=Bm25Retriever())
+    store = AuthoredStore(tmp_path / ".elbi" / "authored")
+    store.load_into(registry)
+    bindings = DataBindings(bindings={"d": "sound.csv"})
+    return build_server(
+        registry,
+        lambda: Runner(
+            registry,
+            executor=RoutingExecutor(sandbox=SubprocessExecutor()),
+            bindings=bindings,
+            base_dir=tmp_path,
+        ),
+        authored_store=store,
+        issuer=load_issuer(tmp_path / ".elbi", issuer="tester@example.com"),
+    )
+
+
+def test_verification_is_not_served_with_an_output_it_did_not_check(
+    tmp_path: Path,
+) -> None:
+    _propose_certified_effect(tmp_path)
+    # The effect the oracle found sound is gone from the new data.
+    (tmp_path / "sound.csv").write_text("x,y\n1,5\n2,5\n3,5\n", encoding="utf-8")
+    server = _effect_server(tmp_path)
+
+    result = asyncio.run(server.call_tool("run_eff", {}))
+    assert result.structured_content["row_count"] == 3
+    assert result.structured_content["verification"]["status"] == "outdated"
+    assert "verdict" not in result.structured_content["verification"]
+    assert "certificate" not in result.structured_content
+    assert any(text.startswith("NOT VERIFIED:") for text in _texts(result))
+
+    [read] = asyncio.run(server.read_resource("elbi://derivation/eff"))
+    assert _CERTIFICATE_META_KEY not in (read.meta or {})
+
+
+def test_certificate_needs_the_version_it_was_issued_for(tmp_path: Path) -> None:
+    # Same rows, different bytes: the verdict still describes the output, but the
+    # certificate names input data that is no longer what was read.
+    _propose_certified_effect(tmp_path)
+    path = tmp_path / "sound.csv"
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+    server = _effect_server(tmp_path)
+
+    result = asyncio.run(server.call_tool("run_eff", {}))
+    assert result.structured_content["verification"]["verdict"] == "sound"
+    assert "certificate" not in result.structured_content
+
+
+def _proof_of(result: Any) -> str:
+    """Which proof a tool result carries: what a client would conclude from it."""
+    content = result.structured_content
+    verification = content.get("verification", {})
+    warned = any(text.startswith("NOT VERIFIED:") for text in _texts(result))
+    if verification.get("verdict") == "sound":
+        assert not warned
+        if "certificate" not in content:
+            return "verdict"
+        cert = verify_certificate(content["certificate"])
+        assert cert.data_hash == verification["data_hash"]
+        return "certificate"
+    assert "certificate" not in content
+    assert "verdict" not in verification
+    assert verification["status"] == "outdated" and warned
+    return "outdated"
+
+
+def test_a_running_server_drops_the_proof_when_the_data_change(tmp_path: Path) -> None:
+    server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
+    path = tmp_path / "sound.csv"
+    original = path.read_bytes()
+
+    async def scenario() -> None:
+        assert _proof_of(await server.call_tool("run_eff", {})) == "certificate"
+        [read] = await server.read_resource("elbi://derivation/eff")
+        assert _CERTIFICATE_META_KEY in read.meta
+
+        path.write_text("x,y\n1,5\n", encoding="utf-8")
+        assert _proof_of(await server.call_tool("run_eff", {})) == "outdated"
+        [read] = await server.read_resource("elbi://derivation/eff")
+        assert read.meta is None
+
+        path.write_bytes(original)  # the data the certificate names are back
+        assert _proof_of(await server.call_tool("run_eff", {})) == "certificate"
+        [read] = await server.read_resource("elbi://derivation/eff")
+        assert _CERTIFICATE_META_KEY in read.meta
+
+    asyncio.run(scenario())
+
+
+def test_proof_survives_a_restart_only_with_its_output(tmp_path: Path) -> None:
+    _propose_certified_effect(tmp_path)
+    path = tmp_path / "sound.csv"
+    original = path.read_bytes()
+
+    def proof_after_restart() -> str:
+        server = _effect_server(tmp_path)
+        return _proof_of(asyncio.run(server.call_tool("run_eff", {})))
+
+    assert proof_after_restart() == "certificate"
+    path.write_text("x,y\n1,5\n", encoding="utf-8")
+    assert proof_after_restart() == "outdated"
+    assert proof_after_restart() == "outdated"
+    path.write_bytes(original)
+    assert proof_after_restart() == "certificate"
+
+
+@pytest.mark.parametrize(
+    ("body", "proof"),
+    [
+        ("list(ctx.input('d').rows)[:9]", "outdated"),  # another output
+        ("[dict(r) for r in ctx.input('d').rows]", "verdict"),  # the same output
+    ],
+)
+def test_changed_code_never_keeps_the_certificate(
+    tmp_path: Path, body: str, proof: str
+) -> None:
+    _propose_certified_effect(tmp_path)
+    sidecar = tmp_path / ".elbi" / "authored" / "eff.yaml"
+    text = sidecar.read_text(encoding="utf-8")
+    assert text.count("list(ctx.input('d').rows)") == 1
+    sidecar.write_text(
+        text.replace("list(ctx.input('d').rows)", body), encoding="utf-8"
+    )
+    result = asyncio.run(_effect_server(tmp_path).call_tool("run_eff", {}))
+    assert _proof_of(result) == proof
+
+
+def test_deleting_and_proposing_again_serves_the_new_proof(tmp_path: Path) -> None:
+    server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
+
+    async def scenario() -> None:
+        first = await server.call_tool("run_eff", {})
+        args = {
+            "name": "eff",
+            "source": "def eff(ctx):\n    return list(ctx.input('d').rows)[:300]\n",
+            "inputs": ["d"],
+            "claim": {"x": "x", "y": "y"},
+        }
+        await server.call_tool("delete_derivation", {"name": "eff"})
+        out = _tool_text(await server.call_tool("propose_derivation", args))
+        assert "Verified sound" in out, out
+        again = await server.call_tool("run_eff", {})
+        assert again.structured_content["row_count"] == 300
+        assert _proof_of(again) == "certificate"
+        assert (
+            again.structured_content["certificate"]
+            != first.structured_content["certificate"]
+        )
+        [read] = await server.read_resource("elbi://derivation/eff")
+        assert (
+            read.meta[_CERTIFICATE_META_KEY] == again.structured_content["certificate"]
+        )
+
+    asyncio.run(scenario())
+
+
+def test_a_contract_verdict_is_dropped_when_the_data_change(tmp_path: Path) -> None:
+    server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
+
+    async def scenario() -> None:
+        args = {
+            "name": "clean",
+            "source": "def clean(ctx):\n    return list(ctx.input('d').rows)\n",
+            "inputs": ["d"],
+            "contract": {
+                "specVersion": "1.0",
+                "kind": "DataContract",
+                "fields": [
+                    {"name": "x", "type": "string", "constraints": {"required": True}}
+                ],
+            },
+        }
+        out = _tool_text(await server.call_tool("propose_derivation", args))
+        assert "certified" in out, out
+        before = await server.call_tool("run_clean", {})
+        contract = before.structured_content["verification"]["contract"]
+        assert contract["verdict"] == "sound"
+        # `x` is now missing, which the contract forbids.
+        (tmp_path / "sound.csv").write_text("x,y\n,5\n", encoding="utf-8")
+        assert _proof_of(await server.call_tool("run_clean", {})) == "outdated"
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_calls_never_pair_a_proof_with_other_data(tmp_path: Path) -> None:
+    """Tool calls and resource reads race the data flipping between two versions."""
+    server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
+    path = tmp_path / "sound.csv"
+    versions = [path.read_bytes(), b"x,y\n1,5\n"]
+    seen: set[str] = set()
+
+    async def tool() -> None:
+        result = await server.call_tool("run_eff", {})
+        proof = _proof_of(result)
+        seen.add(proof)
+        rows = result.structured_content["row_count"]
+        assert (rows, proof != "outdated") in {(400, True), (1, False)}
+
+    async def resource() -> None:
+        [read] = await server.read_resource("elbi://derivation/eff")
+        if _CERTIFICATE_META_KEY in (read.meta or {}):
+            assert read.content.count("\n") > 100  # the 400-row output, not the 1-row
+
+    async def scenario() -> None:
+        for step in range(10):
+            calls = [asyncio.create_task(f()) for f in (tool, resource) * 4]
+            await asyncio.sleep(0.01 * (step % 3))
+            swap = tmp_path / "next.csv"
+            swap.write_bytes(versions[(step + 1) % 2])
+            swap.replace(path)  # atomic, so no call reads half a file
+            await asyncio.gather(*calls)
+
+    asyncio.run(scenario())
+    assert {"certificate", "outdated"} <= seen
+
+
 def test_reload_drops_a_tampered_stored_certificate(tmp_path: Path) -> None:
     _server, store, registry, _bindings = _propose_certified_effect(tmp_path)
     before = store.read("eff")

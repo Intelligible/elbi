@@ -106,6 +106,12 @@ A served, certified derivation also carries its signed
 `structuredContent.certificate` and the resource's `_meta`, so any client can trust and
 export what it received without a separate fetch.
 
+A verification is about one output. When the data change and the recomputed output differs
+from the one the oracle checked, the result is served without its certificate,
+`structuredContent.verification.status` reads `outdated`, and a text block starting with
+`NOT VERIFIED:` says so. To verify it on the current data, remove the derivation with
+`delete_derivation` and propose it again.
+
 ## Connecting a client
 
 `elbi mcp` serves streamable HTTP at `http://localhost:7878/mcp` by

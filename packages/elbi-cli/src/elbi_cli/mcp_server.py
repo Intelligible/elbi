@@ -22,6 +22,7 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
@@ -29,6 +30,7 @@ from typing import Any, Protocol
 from mcp.server import MCPServer, NotificationOptions
 from mcp.server.mcpserver import Context as McpContext
 from mcp.server.mcpserver.exceptions import ResourceError
+from mcp.server.mcpserver.resources import FunctionResource
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
     INVALID_PARAMS,
@@ -527,24 +529,33 @@ def _register(
 
     async def read() -> str:
         # A resource read returns the full rendering, not the trimmed preview.
-        return (await _serve_or_refuse(serving, name)).text
+        outcome = await _serve_or_refuse(serving, name)
+        proof = await _proof(outcome, attestation, certificate)
+        # The SDK reads `meta` off the resource as soon as this returns, with no await
+        # between, so concurrent reads cannot pick up each other's.
+        resource.meta = (
+            {_CERTIFICATE_META_KEY: proof.certificate} if proof.certificate else None
+        )
+        return outcome.text
 
     read.__name__ = name
     read.__doc__ = description
-    # The signed certificate rides in the resource's `_meta` so every read (and the
-    # resource listing) carries the proof.
-    meta = {_CERTIFICATE_META_KEY: certificate} if certificate is not None else None
-    server.resource(
-        resource_uri(name),
+    # The signed certificate rides in the resource's `_meta`, so the listing carries the
+    # proof, and so does every read of the output it was issued for.
+    resource = FunctionResource.from_function(
+        read,
+        uri=resource_uri(name),
         name=name,
         description=description,
         mime_type=mime,
-        meta=meta,
-    )(read)
+        meta={_CERTIFICATE_META_KEY: certificate} if certificate is not None else None,
+    )
+    server.add_resource(resource)
 
     async def run() -> CallToolResult:
+        outcome = await _serve_or_refuse(serving, name)
         return _tool_result(
-            await _serve_or_refuse(serving, name), name, attestation, certificate
+            outcome, name, await _proof(outcome, attestation, certificate)
         )
 
     run.__name__ = tool_name(name)
@@ -562,11 +573,9 @@ def _build_param_tool(
     """Build an async tool whose signature mirrors the declared parameters."""
 
     async def run(**kwargs: Any) -> CallToolResult:
+        outcome = await _serve_or_refuse(serving, name, kwargs)
         return _tool_result(
-            await _serve_or_refuse(serving, name, kwargs),
-            name,
-            attestation,
-            certificate,
+            outcome, name, await _proof(outcome, attestation, certificate)
         )
 
     signature_params: list[inspect.Parameter] = []
@@ -598,12 +607,55 @@ def _build_param_tool(
     return run
 
 
-def _tool_result(
+@dataclass(frozen=True)
+class _Proof:
+    """What verification can be served beside one particular output.
+
+    ``outdated`` is set when a verification exists but was earned on a different output.
+    """
+
+    attestation: dict[str, Any] | None = None
+    certificate: dict[str, Any] | None = None
+    outdated: dict[str, Any] | None = None
+
+
+async def _proof(
     outcome: ServeOutcome,
-    name: str,
-    attestation: dict[str, Any] | None = None,
-    certificate: dict[str, Any] | None = None,
-) -> CallToolResult:
+    attestation: dict[str, Any] | None,
+    certificate: dict[str, Any] | None,
+) -> _Proof:
+    """Keep the stored verification only if it is about the output being served.
+
+    The oracle checks one output, and a recompute can produce another. A verdict holds
+    for the output whose hash it recorded; a certificate also names the data and code it
+    was issued for, so it needs that exact version as well.
+    """
+    served = outcome.served
+    if attestation is None or served is None:
+        return _Proof()
+    checked = [
+        part["data_hash"]
+        for part in (attestation, attestation.get("contract") or {})
+        if part.get("data_hash")
+    ]
+    output_hash = await asyncio.to_thread(lambda: served.output_hash)
+    if not checked or any(data_hash != output_hash for data_hash in checked):
+        return _Proof(
+            outdated={
+                "status": "outdated",
+                "verified_data_hash": checked[0] if checked else None,
+                "served_data_hash": output_hash,
+            }
+        )
+    if (
+        certificate is not None
+        and certificate["certificate"]["derivation_version"] != outcome.version
+    ):
+        certificate = None
+    return _Proof(attestation, certificate)
+
+
+def _tool_result(outcome: ServeOutcome, name: str, proof: _Proof) -> CallToolResult:
     """Shape a serve outcome into an MCP tool result.
 
     The text content is the preview. A table also carries the full rows in
@@ -612,10 +664,24 @@ def _tool_result(
     under ``structuredContent.verification`` and its signed certificate under
     ``structuredContent.certificate`` so any client can trust and export the result.
 
+    A result whose verification was earned on an earlier output says so in its own text
+    block, so the result's text stays parseable.
     """
     content: list[ContentBlock] = [
         TextContent(type="text", text=outcome.preview or outcome.text)
     ]
+    if proof.outdated is not None:
+        content.append(
+            TextContent(
+                type="text",
+                text=(
+                    "NOT VERIFIED: this derivation's conclusion was verified on an "
+                    "earlier output, and the output has changed since. To verify it "
+                    "on the current data, remove it with delete_derivation and "
+                    "propose it again."
+                ),
+            )
+        )
     if outcome.structured is not None:
         content.append(
             ResourceLink(
@@ -627,10 +693,12 @@ def _tool_result(
             )
         )
     extras: dict[str, Any] = {}
-    if attestation is not None:
-        extras["verification"] = attestation
-    if certificate is not None:
-        extras["certificate"] = certificate
+    if proof.attestation is not None:
+        extras["verification"] = proof.attestation
+    if proof.certificate is not None:
+        extras["certificate"] = proof.certificate
+    if proof.outdated is not None:
+        extras["verification"] = proof.outdated
     structured = (
         {**(outcome.structured or {}), **extras}
         if (outcome.structured or extras)
