@@ -31,6 +31,7 @@ from elbi_core import (
     stamp_provenance,
     validate_components,
 )
+from elbi_core.authoring import OutputCheck, check_output
 from elbi_core.runner import PreviousAnswer, VersionedResult
 from elbi_core.versioning import hash_json, inputs_version
 
@@ -241,6 +242,13 @@ class Serving:
             computed_at,
             inputs_version(result.input_versions),
             cached_at,
+        )
+
+    async def check(self, name: str, served: Served) -> OutputCheck | None:
+        """Run the derivation's saved checks on ``served``, or None if it has none."""
+        derivation = self._registry.get(name)
+        return await _in_thread(
+            lambda: check_output(self._make_runner(), derivation, served.artifact)
         )
 
     def _present(

@@ -1,0 +1,1 @@
+When the data behind a verified derivation change, its saved checks run again on the new output. The agent is told which checks failed, that they all passed, or that they passed with the opposite effect. Data contracts are now saved with the derivation, so this also works after a restart.
