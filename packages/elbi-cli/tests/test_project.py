@@ -16,7 +16,7 @@ from elbi_cli.project import (
     state_dir_for,
 )
 from elbi_core import Registry, certify, propose, serve
-from elbi_core.errors import ConfigError
+from elbi_core.errors import ConfigError, DerivationError
 
 
 def test_load_project_reloads_authored_derivations(
@@ -268,3 +268,32 @@ def test_a_read_only_project_directory_still_loads(
 
     assert loaded.state_dir == state
     assert state.exists()
+
+
+def test_a_project_sets_how_long_an_agent_authored_run_may_take(
+    scaffold: Callable[[str], Path],
+) -> None:
+    project = scaffold("minimal")
+    source = (
+        "import time\n\n\ndef slow(ctx):\n    time.sleep(2)\n    return [{'a': 1}]\n"
+    )
+    config = project / "elbi.yaml"
+    wiring = config.read_text(encoding="utf-8")
+
+    def run(seconds: int) -> object:
+        config.write_text(f"{wiring}\nsandbox_timeout: {seconds}\n", encoding="utf-8")
+        loaded = load_project(project)
+        propose("slow", source, serve=serve.table(), registry=loaded.registry)
+        return loaded.make_runner().run("slow").value
+
+    with pytest.raises(DerivationError, match="raise 'sandbox_timeout'"):
+        run(1)
+    assert run(30) == [{"a": 1}]
+
+
+@pytest.mark.parametrize("backend", ["subprocess", "docker", "kubernetes"])
+def test_every_sandbox_takes_the_configured_limit(backend: str) -> None:
+    from elbi_cli.project import sandbox_executor
+
+    assert sandbox_executor(backend)._timeout == 300
+    assert sandbox_executor(backend, timeout=1800)._timeout == 1800

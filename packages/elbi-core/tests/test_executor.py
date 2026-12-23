@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+import resource
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,38 @@ def test_subprocess_timeout() -> None:
     )
     with pytest.raises(DerivationError, match="sandbox timeout"):
         SubprocessExecutor(timeout=1.0).run(d, Context({}))
+
+
+def test_a_run_out_of_cpu_time_says_so_and_how_to_allow_more() -> None:
+    """Several cores can use up the CPU limit well before the wall-clock one."""
+    d = propose(
+        "burn",
+        "import os, signal\n\n\ndef burn(ctx):\n"
+        "    os.kill(os.getpid(), signal.SIGXCPU)\n",
+        serve=serve.text(),
+        registry=Registry(),
+    )
+    with pytest.raises(DerivationError, match=r"CPU time.*sandbox_timeout"):
+        SubprocessExecutor(timeout=30).run(d, Context({}))
+
+
+def test_the_cpu_limit_ends_a_run_with_the_signal_that_names_it() -> None:
+    limits = {}
+    executor = SubprocessExecutor(timeout=30)
+    apply = executor._resource_limiter()
+    assert apply is not None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("resource.setrlimit", limits.__setitem__)
+        apply()
+    soft, hard = limits[resource.RLIMIT_CPU]
+    assert 30 < soft < hard
+
+
+def test_exploration_that_times_out_is_not_told_about_the_derivation_limit() -> None:
+    result = SubprocessExecutor(timeout=1.0).run_code("while True:\n    pass\n")
+    assert result.error is not None
+    assert "sandbox timeout" in result.error
+    assert "sandbox_timeout" not in result.error
 
 
 def test_subprocess_rejects_nonpositive_timeout() -> None:

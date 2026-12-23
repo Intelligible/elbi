@@ -630,3 +630,21 @@ def _write(tmp_path: Path, body: str) -> Path:
     path = tmp_path / "elbi.yaml"
     path.write_text(f"project: acme\n{body}", encoding="utf-8")
     return path
+
+
+def test_project_config_sandbox_timeout(tmp_path: Path) -> None:
+    path = tmp_path / "elbi.yaml"
+    path.write_text("project: acme\n", encoding="utf-8")
+    assert ProjectConfig.load(path).sandbox_timeout == 300
+    path.write_text("project: acme\nsandbox_timeout: 1800\n", encoding="utf-8")
+    assert ProjectConfig.load(path).sandbox_timeout == 1800
+
+
+@pytest.mark.parametrize(
+    "bad", ["0", "-5", "0.5", "yes", "30m", ".inf", ".nan", "null"]
+)
+def test_project_config_bad_sandbox_timeout(tmp_path: Path, bad: str) -> None:
+    path = tmp_path / "elbi.yaml"
+    path.write_text(f"project: acme\nsandbox_timeout: {bad}\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="'sandbox_timeout' must be a number"):
+        ProjectConfig.load(path)

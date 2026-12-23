@@ -44,7 +44,7 @@ from .artifact import Artifact
 from .context import Context
 from .derivation import Derivation
 from .errors import DerivationError
-from .executor import _CHILD_MODULE, _DEP_RE, CodeResult, _child_path
+from .executor import _CHILD_MODULE, _DEP_RE, TIMEOUT_HINT, CodeResult, _child_path
 from .session import _exchange, _SessionExited, _SessionTimeout
 
 #: Packages ``import elbi`` needs to start inside the container. The numeric
@@ -224,6 +224,7 @@ class DockerExecutor:
                 )
                 raise DerivationError(
                     f"{label} exceeded the {self._timeout:g}s sandbox timeout"
+                    f"{TIMEOUT_HINT}"
                 ) from exc
             result_path = io_dir / "result.json"
             if not result_path.exists():
