@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Mapping
 
 from elbi_core import Artifact, Context, Dataset, derivation, serve
 
@@ -29,25 +28,6 @@ TRADING_DAYS_PER_YEAR = 252
 TARGET_MAX_VARIANCE_SHARE = 0.28
 
 
-def variance_cuts(
-    matrix: Mapping[str, Mapping[str, float]], weights: Mapping[str, float]
-) -> tuple[dict[str, float], float]:
-    """The trims the house rule asks for, and the book's daily variance."""
-    # (Sigma w)_a for each name, then the book's variance w^T Sigma w.
-    sigma_w = {
-        a: sum(cov * weights.get(b, 0.0) for b, cov in row.items())
-        for a, row in matrix.items()
-    }
-    variance = sum(weights.get(a, 0.0) * sigma_w[a] for a in matrix)
-    cuts: dict[str, float] = {}
-    for symbol in matrix:
-        share = weights.get(symbol, 0.0) * sigma_w[symbol] / variance
-        if share > TARGET_MAX_VARIANCE_SHARE:
-            over_target = (share - TARGET_MAX_VARIANCE_SHARE) / share
-            cuts[symbol] = -round(weights[symbol] * over_target, 4)
-    return cuts, variance
-
-
 @derivation(
     inputs={"cov": cov_matrix, "positions": Dataset("positions")},
     serve=serve.json(),  # no title: the tool's text content is plain JSON to parse
@@ -56,13 +36,29 @@ def risk_overlay(ctx: Context) -> Artifact:
     """Recompute gross vol and any variance-share cuts from current data."""
     cov_artifact = ctx.input("cov")
     cov = cov_artifact.value
+    symbols: list[str] = cov["symbols"]
     matrix: dict[str, dict[str, float]] = cov["cov"]
 
     positions = ctx.input("positions").rows
     weights = {row["symbol"]: float(row["weight"]) for row in positions}
 
-    cuts, portfolio_var = variance_cuts(matrix, weights)
+    # (Sigma w)_a for each name, then the book's variance w^T Sigma w.
+    sigma_w = {
+        a: sum(matrix[a][b] * weights.get(b, 0.0) for b in symbols) for a in symbols
+    }
+    portfolio_var = sum(weights.get(a, 0.0) * sigma_w[a] for a in symbols)
     gross_vol = math.sqrt(portfolio_var * TRADING_DAYS_PER_YEAR)
+
+    contribution = {
+        a: weights.get(a, 0.0) * sigma_w[a] / portfolio_var for a in symbols
+    }
+
+    cuts: dict[str, float] = {}
+    for symbol, share in contribution.items():
+        if share <= TARGET_MAX_VARIANCE_SHARE:
+            continue
+        over_target = (share - TARGET_MAX_VARIANCE_SHARE) / share
+        cuts[symbol] = -round(weights[symbol] * over_target, 4)
 
     # A content tag naming exactly which covariance computation this answer
     # came from -- so "which numbers produced this cut" is never a guess.
