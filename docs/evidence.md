@@ -52,7 +52,8 @@ changed in 9 of 9 with notes and 8 of 9 with elbi.
 answer as today's in 5 of 9. Most had checked that the row count matched and did not rerun the
 script. With elbi it was 0 of 9.
 
-The recording at the top of the README quotes one pair of these sessions. The question was "How
+The animation at the top of the README shows one pair of these sessions, with the question and
+answers shortened. The question was "How
 many percentage points higher is the return rate on discounted orders than on full-price
 orders?" The right answer was 10.91 points higher at first, and 0.85 points lower after the
 correction. All three agents with notes repeated the first answer, and all three with elbi gave

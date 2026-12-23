@@ -1,11 +1,19 @@
 # elbi
 
-elbi saves your agent's analyses, updates them when your data change, and tells the agent what the answer was before.
+**Your data changed. Your agent is still giving you the old answer.**
 
-![A question is asked twice. First session: the return rate on discounted orders is 10.9 percentage points higher. Then 280 more orders are recorded as returns, and nobody mentions it. In a new session, the agent with notes repeats 10.9 points higher. The agent with elbi says 0.85 points lower, and that the answer has changed because the data did.](https://raw.githubusercontent.com/Intelligible/elbi/main/docs/assets/demo-answer-changed.gif)
+elbi saves your agent's analyses, reruns them when the data change, and tells the agent what the answer was before.
 
-These are quotes from two of our test sessions. [See every result, including what works as well
-without elbi](https://github.com/Intelligible/elbi/blob/main/docs/evidence.md#compared-with-notes-and-scripts).
+![Animated bar charts. At first, 19.3% of discounted orders and 8.4% of full-price orders were returned, and two agents both answer that discounted orders are returned more often, by 10.9 points. Then the data are corrected with 280 more returns, which takes full-price orders to 20.2%, and nobody tells the agents. Asked again, the agent with notes still says yes, 10.9 points more, which is wrong. The agent with elbi says no, 0.85 points less, which is right.](https://raw.githubusercontent.com/Intelligible/elbi/main/docs/assets/demo-answer-changed.gif)
+
+| Same question, after the data were corrected | Answer | |
+|---|---|---|
+| Agent with notes | Discounted orders are returned **more** often, by 10.9 points | Wrong |
+| Agent with elbi | Discounted orders are returned **less** often, by 0.85 points. "The answer has changed because the data did." | Right |
+
+This is one pair of our test sessions with Claude Code, on made-up orders. After the correction, 5 of 9 sessions with notes gave an out-of-date answer, and 0 of 9 with elbi. [See the exact words and every result](https://github.com/Intelligible/elbi/blob/main/docs/evidence.md#compared-with-notes-and-scripts).
+
+**Use elbi when** you will ask a question again and the data may have changed by then, or when several agents need the same answer. **You may not need it** for one small file. A line in `CLAUDE.md` telling your agent to rerun its script when the data file changes [worked as well or better in our tests](https://github.com/Intelligible/elbi/blob/main/docs/evidence.md#compared-with-notes-and-scripts).
 
 ## This package
 
