@@ -14,6 +14,7 @@ import json
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any, TypeVar
 from weakref import WeakValueDictionary
 
@@ -30,7 +31,7 @@ from elbi_core import (
     stamp_provenance,
     validate_components,
 )
-from elbi_core.versioning import inputs_version
+from elbi_core.versioning import hash_json, inputs_version
 
 ParamValues = Mapping[str, Any]
 
@@ -60,6 +61,11 @@ class Served:
     inputs_version: str
     cached_at: float | None
 
+    @cached_property
+    def output_hash(self) -> str:
+        """Hash of the output, comparable to a verification record's ``data_hash``."""
+        return hash_json(self.artifact.value)
+
 
 @dataclass(frozen=True)
 class ServeOutcome:
@@ -77,6 +83,7 @@ class ServeOutcome:
     preview: str = ""
     structured: dict[str, Any] | None = None
     version: str | None = None
+    served: Served | None = None  # the entry this was rendered from
 
 
 class Serving:
@@ -248,6 +255,7 @@ class Serving:
             status=status,
             preview=contract.preview(artifact),
             structured=contract.structured(artifact),
+            served=served,
         )
 
     def _contract(self, name: str) -> Serve:
