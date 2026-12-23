@@ -18,6 +18,7 @@ import json
 import os
 import pickle
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,13 @@ class InProcessExecutor:
     def run(self, derivation: Derivation, context: Context) -> Any:
         """Call the derivation's compute function directly."""
         return derivation.compute(context)
+
+
+#: Says where the limit is set, for the errors a derivation's author reads.
+TIMEOUT_HINT = (
+    ". If it needs longer, raise 'sandbox_timeout' (seconds) in elbi.yaml and restart "
+    "elbi"
+)
 
 
 class SubprocessExecutor:
@@ -242,6 +250,7 @@ class SubprocessExecutor:
             # The child reads job.pkl by the absolute path in argv, so its working
             # directory is free to be a persistent workspace when one is supplied.
             cwd = workspace if workspace is not None else io_dir
+            hint = TIMEOUT_HINT if needs_package else ""
             try:
                 # No shell and no agent input on the command line: the job travels in
                 # job.pkl. With deps, uv resolves them into a cached env and runs the
@@ -257,8 +266,14 @@ class SubprocessExecutor:
                 )
             except subprocess.TimeoutExpired as exc:
                 raise DerivationError(
-                    f"{label} exceeded the {self._timeout:g}s sandbox timeout"
+                    f"{label} exceeded the {self._timeout:g}s sandbox timeout{hint}"
                 ) from exc
+            if completed.returncode == -getattr(signal, "SIGXCPU", 0) != 0:
+                # Several threads spend CPU time faster than the clock runs.
+                raise DerivationError(
+                    f"{label} used more than the {self._timeout:g}s of CPU time the "
+                    f"sandbox allows, counting every core{hint}"
+                )
             result_path = io_dir / "result.json"
             if not result_path.exists():
                 stderr = completed.stderr.decode("utf-8", "replace").strip()
@@ -316,7 +331,9 @@ class SubprocessExecutor:
         def apply() -> None:  # pragma: no cover - runs in the child after fork
             import resource
 
-            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
+            # A hard limit above the soft one, so the child ends with SIGXCPU, which
+            # names the cause, and not with the SIGKILL Linux sends at the hard limit.
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
             resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
             if memory is not None:
                 resource.setrlimit(resource.RLIMIT_AS, (memory, memory))

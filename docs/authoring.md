@@ -150,6 +150,22 @@ Agent-generated source is untrusted, so it never runs in the host process. The
   in-process. This is what `elbi mcp` and `serve` use, so certified
   agent-authored derivations are served correctly while human ones stay fast.
 
+One run of an agent-authored derivation is stopped after 5 minutes. For slower analyses,
+set the limit in seconds in `elbi.yaml` and restart `elbi`:
+
+```yaml
+sandbox_timeout: 1800
+```
+
+Saving a derivation runs it twice, to check that it is reproducible, so a 20-minute
+analysis takes about 40 minutes to save. With the subprocess sandbox the same number also
+caps CPU time across all cores, so code that uses several cores can need a higher limit
+than its running time. Project files run in-process and have no limit.
+
+While a tool call runs, the server reports progress every 30 seconds, so a client that
+supports MCP progress keeps waiting. A client with a fixed limit on tool calls may still
+need it raised.
+
 !!! warning "The subprocess sandbox is a boundary, not a fortress"
     `SubprocessExecutor` hardens a local default: environment scrub, resource
     limits, and a best-effort egress block (it disables `socket` in the child).

@@ -1,0 +1,1 @@
+Set `sandbox_timeout` in `elbi.yaml` to let an agent-authored derivation run longer than 5 minutes. The MCP server reports progress while a tool call runs, so Claude Code keeps waiting for it. The error for a run that is stopped now names the setting, including when it used up its CPU time on several cores.

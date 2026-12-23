@@ -14,6 +14,7 @@ source already grants this developer access.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -34,6 +35,10 @@ DEV_BINDINGS_FILENAME = "elbi.dev.yaml"
 
 #: File formats a compute engine can scan without loading fully (out of core).
 _SCANNABLE_SUFFIXES = {".parquet", ".csv", ".json", ".ndjson", ".jsonl"}
+
+#: Seconds one run of an agent-authored derivation may take when a project does not say:
+#: room to fit a model, while still ending a run that would never finish.
+DEFAULT_SANDBOX_TIMEOUT = 300.0
 
 _ENV_REF = re.compile(r"^env\(([A-Za-z_][A-Za-z0-9_]*)\)$")
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -145,6 +150,9 @@ class ProjectConfig:
     #: at a data-science image (``just sandbox-image`` builds one) so the common stack
     #: and a build toolchain are present and the agent skips per-session installs.
     sandbox_image: str | None = None
+    #: Seconds one run of an agent-authored derivation may take before it is stopped.
+    #: Saving one runs it twice, to check that it is reproducible.
+    sandbox_timeout: float = DEFAULT_SANDBOX_TIMEOUT
     #: The sized shapes a sandbox may run as, as a list of profile mappings. Empty means
     #: one implicit profile at the built-in defaults, so a project that does not care
     #: about sizing writes nothing. See :mod:`elbi_core.sandbox`.  A profile's limits
@@ -208,6 +216,18 @@ class ProjectConfig:
         ):
             raise ConfigError(f"{path}: 'sandbox_image' must be a non-empty string")
 
+        sandbox_timeout = data.get("sandbox_timeout", DEFAULT_SANDBOX_TIMEOUT)
+        if (
+            isinstance(sandbox_timeout, bool)
+            or not isinstance(sandbox_timeout, int | float)
+            or not math.isfinite(sandbox_timeout)
+            or sandbox_timeout < 1
+        ):
+            raise ConfigError(
+                f"{path}: 'sandbox_timeout' must be a number of seconds, at least 1, "
+                f"not {sandbox_timeout!r}"
+            )
+
         profiles = _parse_compute_profiles(data.get("compute_profiles", []), path)
         default_profile = data.get("default_compute_profile")
         if default_profile is not None and not isinstance(default_profile, str):
@@ -224,6 +244,7 @@ class ProjectConfig:
             sandbox=sandbox,
             egress=egress,
             sandbox_image=sandbox_image.strip() if sandbox_image else None,
+            sandbox_timeout=float(sandbox_timeout),
             compute_profiles=profiles,
             default_compute_profile=default_profile,
         )

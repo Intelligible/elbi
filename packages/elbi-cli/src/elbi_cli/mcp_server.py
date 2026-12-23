@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from mcp.server import MCPServer, NotificationOptions
+from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context as McpContext
 from mcp.server.mcpserver.exceptions import ResourceError
 from mcp.shared.exceptions import MCPError
@@ -112,6 +113,10 @@ from .authored import SERVE_BUILDERS, AuthoredStore
 from .serving import ServeOutcome, Serving
 
 logger = logging.getLogger(__name__)
+
+#: How often a running tool call reports progress. Well inside the 5 minutes of silence
+#: Claude Code allows, and the shorter limits proxies tend to have.
+_PROGRESS_SECONDS = 30.0
 
 
 def _emit_local_run(run: CertifiedRun) -> None:
@@ -380,6 +385,7 @@ def build_server(
     # dynamic: advertise it (MCP `tools.listChanged`) and emit the notification on
     # change, so a connected client can discover a just-authored `run_<name>`.
     _advertise_tool_changes(server)
+    server.middleware.append(_report_while_working)
     serving = Serving(registry, make_runner, audit=audit)
     for derivation in registry:
         if derivation.is_served and derivation.is_certified:
@@ -473,6 +479,38 @@ def _advertise_tool_changes(server: MCPServer) -> None:
         )
 
     low.create_initialization_options = with_tools_changed  # type: ignore[method-assign]
+
+
+async def _report_while_working(
+    ctx: ServerRequestContext[Any, Any], call_next: CallNext
+) -> HandlerResult:
+    """Send progress while a tool call runs, so a client does not take it for dead.
+
+    Claude Code gives up on a call that is silent for 5 minutes. Does nothing for a
+    client that did not ask for progress.
+    """
+    if ctx.method != "tools/call":
+        return await call_next(ctx)
+
+    async def report() -> None:
+        waited = 0.0
+        while True:
+            await asyncio.sleep(_PROGRESS_SECONDS)
+            waited += _PROGRESS_SECONDS
+            try:
+                await ctx.session.report_progress(
+                    waited, message=f"Still working after {waited:.0f}s"
+                )
+            except Exception:
+                # A client that cannot be told is no reason to lose the result.
+                logger.debug("could not report progress", exc_info=True)
+                return
+
+    reporter = asyncio.create_task(report())
+    try:
+        return await call_next(ctx)
+    finally:
+        reporter.cancel()
 
 
 async def _notify_tools_changed(ctx: McpContext[Any, Any]) -> None:

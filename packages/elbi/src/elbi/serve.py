@@ -917,6 +917,7 @@ def build(
                     resolve_image(project.config),
                     profile=compute_profiles.select(None),
                     namespace=runner_options().get("namespace"),
+                    timeout=project.config.sandbox_timeout,
                 )
             ),
         )
