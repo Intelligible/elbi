@@ -134,9 +134,7 @@ def _code_version(fn: Callable[..., Any], seen: set[int]) -> str:
     # make the version shift mid-run and defeat its own caching.
     parts = [_own_fingerprint(fn), py, *_global_value_parts(global_ns)]
     for callee in _referenced_callables(fn, {**global_ns, **closure_ns}):
-        if isinstance(callee, types.CodeType):
-            parts.append(_code_repr(callee))
-        elif isinstance(callee, type):
+        if isinstance(callee, type):
             parts.append(_type_version(callee, seen))
         elif _is_user_function(callee):
             parts.append(_code_version(callee, seen))
@@ -224,18 +222,15 @@ def _global_names(code: types.CodeType) -> set[str]:
 def _referenced_callables(
     fn: Callable[..., Any], namespace: Mapping[str, Any]
 ) -> list[Any]:
-    """Callables a function references via names, attributes, or nested code.
+    """Callables a function references by name or through an attribute.
 
     Bare-name and closure callables come from ``namespace``; dotted references
-    (``mod.func``, ``Cls.method``) are resolved by :func:`_attribute_callables`; and
-    nested code objects (comprehensions, inner functions) come from ``co_consts``.
+    (``mod.func``, ``Cls.method``) are resolved by :func:`_attribute_callables`. Nested
+    code needs no entry of its own: its logic is part of the function's fingerprint,
+    and the names it uses are in ``namespace``.
     """
     out: list[Any] = [v for v in namespace.values() if callable(v)]
-    out += _attribute_callables(fn, namespace)
-    code = getattr(fn, "__code__", None)
-    if isinstance(code, types.CodeType):
-        out += [c for c in code.co_consts if isinstance(c, types.CodeType)]
-    return out
+    return out + _attribute_callables(fn, namespace)
 
 
 def _attribute_callables(
