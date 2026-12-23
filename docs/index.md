@@ -4,6 +4,21 @@
 
 *Dig deeper. Build on what you find.*
 
+elbi saves your agent's analyses, reruns them when the data change, and tells the agent what the answer was before.
+
+![An animation. Two agents are asked whether discounted orders are returned more often. Both say yes, by 10.9 points, and both are right. Then 280 orders in orders.csv are corrected, and nobody tells the agents. Asked again, the agent with notes still says yes, 10.9 points more, which is wrong. elbi reruns the analysis on the corrected data, and its agent says no, 0.85 points less, which is right.](assets/demo-answer-changed.gif)
+
+| Same question, after the data were corrected | Answer | |
+|---|---|---|
+| Agent with notes | Discounted orders are returned **more** often, by 10.9 points | Wrong |
+| Agent with elbi | Discounted orders are returned **less** often, by 0.85 points. "The answer has changed because the data did." | Right |
+
+This is one pair of our test sessions with Claude Code, on made-up orders. After the correction, 5 of 9 sessions with notes gave an out-of-date answer, and 0 of 9 with elbi. [See the exact words and every result](evidence.md#compared-with-notes-and-scripts).
+
+**Use elbi when** you will ask a question again and the data may have changed by then, or when several agents need the same answer. **You may not need it** for one small file. A line in `CLAUDE.md` telling your agent to rerun its script when the data file changes [worked as well or better in our tests](evidence.md#compared-with-notes-and-scripts).
+
+## What elbi is
+
 `elbi` is an open-source data-science harness for the agent you already use
 (Claude Code, Cursor, Codex, or your own). With elbi, your agent can save
 what it learns from your data as a **derivation**, so later sessions and any agent you

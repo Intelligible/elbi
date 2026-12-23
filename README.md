@@ -12,9 +12,31 @@
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
 </p>
 
-**Give your agent an empirical memory.**
+**Your AI should remember what it learns from data, and notice when the data change.**
 
-*Dig deeper. Build on what you find.*
+elbi saves your agent's analyses, reruns them when the data change, and tells the agent what the answer was before.
+
+<p align="center"><img alt="An animation. Two agents are asked whether discounted orders are returned more often. Both say yes, by 10.9 points, and both are right. Then 280 orders in orders.csv are corrected, and nobody tells the agents. Asked again, the agent with notes still says yes, 10.9 points more, which is wrong. elbi reruns the analysis on the corrected data, and its agent says no, 0.85 points less, which is right." src="./docs/assets/demo-answer-changed.gif" width="860"></p>
+
+| Same question, after the data were corrected | Answer | |
+|---|---|---|
+| Agent with notes | Discounted orders are returned **more** often, by 10.9 points | Wrong |
+| Agent with elbi | Discounted orders are returned **less** often, by 0.85 points. "The answer has changed because the data did." | Right |
+
+This is one pair of our test sessions with Claude Code, on made-up orders. After the correction, 5 of 9 sessions with notes gave an out-of-date answer, and 0 of 9 with elbi. [See the exact words and every result](./docs/evidence.md#compared-with-notes-and-scripts).
+
+**Use elbi when** you will ask a question again and the data may have changed by then, or when several agents need the same answer. **You may not need it** for one small file. A line in `CLAUDE.md` telling your agent to rerun its script when the data file changes [worked as well or better in our tests](./docs/evidence.md#compared-with-notes-and-scripts).
+
+**Check it yourself.** Paste this into your coding agent:
+
+```text
+Clone https://github.com/Intelligible/elbi and run `uv run examples/03_stale_skill/demo.py`.
+Tell me what each step checked, whether it passed, and how the answer changed with the data.
+```
+
+The script saves an analysis of real stock prices, reuses it in a new session, adds a new day of prices and asks again. It exits with an error if elbi ever returns an answer older than the data. [Read it here](./examples/03_stale_skill/demo.py).
+
+## What elbi is
 
 elbi is an open-source data-science harness for the agent you already use. With elbi, your agent can save what it learns from your data as a *derivation*, so later sessions and any agent you connect can dig deeper and build on it. Derivations are Python functions, so you can read how a finding was computed and fix or delete any of them. Each one is tied to the data it ran on, and elbi recomputes it on the next run after those data change. elbi also includes a local environment for notebooks and SQL, with AutoML on top.
 
@@ -31,7 +53,7 @@ cd acme-data-context
 elbi mcp                      # serve elbi over MCP
 ```
 
-That prints `MCP server ready at http://localhost:7878/mcp` (the first start can take about 30 seconds). Point your agent at it (steps for each client are just below) and ask who has the highest churn risk: your agent should list elbi's tools and answer by calling the example's `run_churn_risk`. The example data are three rows, enough to check that your agent is connected. Bind your own data ([Data sources](./docs/data-sources.md)) to see the agent map a dataset's structure and check its claims. To see elbi catch a stale answer on real data, jump to [Skill files go stale](#skill-files-go-stale).
+That prints `MCP server ready at http://localhost:7878/mcp` (the first start can take about 30 seconds). Point your agent at it (steps for each client are just below) and ask who has the highest churn risk: your agent should list elbi's tools and answer by calling the example's `run_churn_risk`. The example data are three rows, enough to check that your agent is connected. Bind your own data ([Data sources](./docs/data-sources.md)) to see the agent map a dataset's structure and check its claims.
 
 ## Connecting Clients
 
@@ -79,44 +101,6 @@ codex mcp add elbi --url http://localhost:7878/mcp
 ```bash
 elbi serve
 ```
-
-</details>
-
-## Skill files go stale
-
-A skill file keeps the answer from the day it was written. In this demo the data move overnight, and the agent asks again.
-
-<details>
-<summary><strong>Show the demo</strong></summary>
-
-<p align="center"><img alt="An agent's skill file says to trim TTD by 3%. Overnight TTD fell 21.9%. Asked again, elbi recomputes from the new prices and says to trim 9.23%." src="./docs/assets/demo-stale-skill.gif" width="720"></p>
-
-```bash
-git clone https://github.com/Intelligible/elbi
-cd elbi/examples/03_stale_skill
-./naive.sh          # an agent that trusts the skill file
-uv run ./elbi.sh    # the same question, asked of elbi over MCP
-```
-
-`skills/risk.md` was written after the August 6, 2026 close and says to cut TTD 3%. The next morning TTD fell 21.9% on an earnings miss, and that day is already in `fixtures/returns.csv`. The portfolio is a made-up example built on real prices.
-
-`naive.sh` follows the file:
-
-```
-BROKER: cut TTD 3%   (source: skills/risk.md, 2026-08-06 close)
-```
-
-`elbi.sh` calls elbi's `run_risk_overlay` tool, which recomputes from the current data:
-
-```
-=== run_risk_overlay ===
-as_of      2026-08-07
-gross_vol  0.2431
-cuts       TTD -0.0923
-source     cov_matrix@c55af5ca
-```
-
-It cuts TTD by about 9% and names the covariance version it used.
 
 </details>
 
