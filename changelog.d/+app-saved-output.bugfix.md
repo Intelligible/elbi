@@ -1,0 +1,1 @@
+The browser app showed an agent's saved output as if it were current, even after the data had changed. The derivation page and its HTML export now check, show today's output first when it differs, and say so when they could not check.
