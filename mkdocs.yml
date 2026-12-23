@@ -35,6 +35,7 @@ nav:
       - Data sources: data-sources.md
       - Connect your AI agent (MCP): mcp.md
       - CLI: cli.md
+      - What we have tested: evidence.md
 
   - Derivations:
       - Creating derivations with agents: authoring.md
