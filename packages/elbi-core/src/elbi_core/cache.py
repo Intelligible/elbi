@@ -23,9 +23,9 @@ import shutil
 import time
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from .artifact import Artifact
 from .errors import CacheError
@@ -162,6 +162,42 @@ class CacheStore(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class AnswerVersion:
+    """What one answer of a derivation was computed from, and when."""
+
+    data_version: str
+    code_version: str
+    input_versions: dict[str, str]
+    computed_at: float
+
+
+@dataclass(frozen=True)
+class AnswerRecord:
+    """A derivation's current answer, for one set of params, and the one before it."""
+
+    current: AnswerVersion
+    previous: AnswerVersion | None
+    tags: tuple[str, ...] = ()
+
+
+@runtime_checkable
+class AnswerStore(Protocol):
+    """A cache store that also remembers which answer came before the current one.
+
+    Separate from :class:`CacheStore`, so a store without it still works; results are
+    then served without their earlier answer.
+    """
+
+    def get_answer(self, key: str) -> AnswerRecord | None:
+        """Return the record under ``key``, or None if absent or unreadable."""
+        ...
+
+    def put_answer(self, key: str, record: AnswerRecord) -> None:
+        """Store ``record`` under ``key``."""
+        ...
+
+
 class MemoryCacheStore:
     """An in-process cache store: the per-session layer, and handy in tests."""
 
@@ -217,6 +253,7 @@ class LocalCacheStore:
         self._root = root
         self._ac = root / "ac"
         self._cas = root / "cas"
+        self._answers = root / "answers"
         self._secret = secret
         self._clock = clock if clock is not None else time.time
 
@@ -276,12 +313,37 @@ class LocalCacheStore:
             self._ac / f"{data_version}.json", json.dumps(record.__dict__)
         )
 
+    def get_answer(self, key: str) -> AnswerRecord | None:
+        """Load the answer record under ``key``, or None if absent or unreadable."""
+        try:
+            raw = json.loads((self._answers / f"{key}.json").read_text("utf-8"))
+            previous = raw["previous"]
+            return AnswerRecord(
+                current=AnswerVersion(**raw["current"]),
+                previous=None if previous is None else AnswerVersion(**previous),
+                tags=tuple(raw["tags"]),
+            )
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+    def put_answer(self, key: str, record: AnswerRecord) -> None:
+        """Write ``record`` under ``key``."""
+        self._answers.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(self._answers / f"{key}.json", json.dumps(asdict(record)))
+
+    def _drop_answers(self, stale: Callable[[AnswerRecord], bool]) -> None:
+        for path in self._answers.glob("*.json"):
+            record = self.get_answer(path.stem)
+            if record is not None and stale(record):
+                path.unlink(missing_ok=True)
+
     def invalidate_tag(self, tag: str, *, grace: float = _GC_GRACE) -> int:
         """Delete action-cache entries carrying ``tag``, then sweep their blobs.
 
         Returns the number of action-cache records removed. The blob sweep
         reclaims content no surviving record references (deferred by ``grace``).
         """
+        self._drop_answers(lambda record: tag in record.tags)
         if not self._ac.exists():
             return 0
         removed = 0
@@ -318,6 +380,7 @@ class LocalCacheStore:
         if not self._ac.exists():
             return 0
         now = self._clock()
+        self._drop_answers(lambda record: now - record.current.computed_at > max_age)
         removed = 0
         for record_path in self._ac.glob("*.json"):
             try:
@@ -358,8 +421,8 @@ class LocalCacheStore:
         return removed
 
     def clear(self) -> None:
-        """Remove the entire on-disk cache (action cache + blobs)."""
-        for path in (self._ac, self._cas):
+        """Remove the entire on-disk cache (action cache, blobs, answer records)."""
+        for path in (self._ac, self._cas, self._answers):
             if path.exists():
                 shutil.rmtree(path)
 

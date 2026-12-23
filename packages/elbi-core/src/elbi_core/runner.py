@@ -14,12 +14,16 @@ from __future__ import annotations
 import time
 import warnings
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import versioning
 from .artifact import Artifact, coerce_artifact
 from .cache import (
+    AnswerRecord,
+    AnswerStore,
+    AnswerVersion,
     CachedResult,
     CachePolicy,
     CacheStore,
@@ -44,6 +48,15 @@ from .registry import Registry
 from .semantic_model import SemanticModel
 
 ParamValues = Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class PreviousAnswer:
+    """The answer the same code gave before its inputs changed, and which ones did."""
+
+    artifact: Artifact
+    computed_at: float
+    inputs_changed: tuple[str, ...]
 
 
 class Runner:
@@ -128,6 +141,71 @@ class Runner:
         cached = self._get(data_version)
         return None if cached is None else cached.computed_at
 
+    def previous_answer(
+        self, name: str, params: ParamValues | None = None
+    ) -> PreviousAnswer | None:
+        """The answer before the current one, if the same code computed it.
+
+        None when there is no earlier answer, when it is no longer cached, or when the
+        code changed: an analysis edited to stop showing something must not have it
+        repeated here. Read from the project's store, so it survives a restart.
+        Describes the last answer computed or reused, so call it after :meth:`run`.
+        """
+        if not isinstance(self._store, AnswerStore):
+            return None
+        derivation = self._registry.get(name)
+        resolved = _resolve_params(derivation, params or {})
+        record = self._store.get_answer(_answer_key(name, resolved))
+        if record is None or record.previous is None:
+            return None
+        now, before = record.current, record.previous
+        if now.code_version != before.code_version:
+            return None
+        try:
+            cached = self._store.get(before.data_version)
+        except CacheError:
+            return None
+        if cached is None:
+            return None
+        keys = now.input_versions.keys() | before.input_versions.keys()
+        return PreviousAnswer(
+            artifact=cached.artifact,
+            computed_at=before.computed_at,
+            inputs_changed=tuple(
+                _input_name(derivation, key)
+                for key in sorted(keys)
+                if now.input_versions.get(key) != before.input_versions.get(key)
+            ),
+        )
+
+    def _remember(self, name: str, plan: _Plan, computed_at: float) -> None:
+        """Record this as the current answer, keeping the one it replaces."""
+        if not isinstance(self._store, AnswerStore):
+            return
+        key = _answer_key(name, plan.params)
+        record = self._store.get_answer(key)
+        if record is not None and record.current.data_version == plan.data_version:
+            return
+        current = AnswerVersion(
+            data_version=plan.data_version,
+            code_version=plan.code_version,
+            input_versions=dict(plan.input_versions),
+            computed_at=computed_at,
+        )
+        try:
+            self._store.put_answer(
+                key,
+                AnswerRecord(
+                    current=current,
+                    previous=None if record is None else record.current,
+                    tags=(*plan.policy.tags, derivation_tag(name)),
+                ),
+            )
+        except OSError as exc:
+            warnings.warn(
+                f"could not record the answer to {name!r}: {exc}", stacklevel=2
+            )
+
     def _resolve(
         self,
         name: str,
@@ -141,6 +219,7 @@ class Runner:
         if plan.policy.enabled and not fresh:
             cached = self._get(plan.data_version)
             if cached is not None and _fresh(cached, now):
+                self._remember(name, plan, cached.computed_at)
                 return cached.artifact, cached.output_version
 
         resolved_inputs = plan.materialize_inputs()
@@ -167,6 +246,7 @@ class Runner:
                     tags=(*plan.policy.tags, derivation_tag(name)),
                 ),
             )
+            self._remember(name, plan, now)
         return artifact, output_version
 
     def _plan(self, name: str, params: ParamValues, stack: tuple[str, ...]) -> _Plan:
@@ -283,6 +363,17 @@ class _Plan:
         self.policy = policy
         self.materialize_inputs = materialize_inputs
         self.files = files
+
+
+def _input_name(derivation: Derivation, version_key: str) -> str:
+    """The name an input is known by in the project, rather than inside the code."""
+    key = version_key.partition(":")[2]
+    source = derivation.inputs.get(key)
+    return str(getattr(source, "name", key))
+
+
+def _answer_key(name: str, params: Mapping[str, Any]) -> str:
+    return versioning.compose("answer", name, versioning.params_version(params))
 
 
 def _changed(handle: FileInput) -> bool:
