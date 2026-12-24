@@ -19,7 +19,7 @@ COPY packages/elbi/web/ ./
 RUN npm run build -- --outDir /web/dist --emptyOutDir
 
 ############################  Stage 2: python builder  ########################
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS builder
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /uvx /bin/
 
 ENV UV_COMPILE_BYTECODE=1 \
@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --all-packages --all-extras
 
 ############################  Stage 3: runtime  ###############################
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 LABEL org.opencontainers.image.source="https://github.com/Intelligible/elbi" \
       org.opencontainers.image.description="Verified-analysis chat app" \
       org.opencontainers.image.licenses="Apache-2.0"
