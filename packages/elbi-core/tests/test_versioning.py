@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -85,8 +90,9 @@ def _recurse_b() -> int:
     return _recurse_a()
 
 
-def _load(path: Path) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(f"{path.stem}_{id(path)}", path)
+def _load(path: Path, name: str | None = None) -> ModuleType:
+    name = name or f"{path.stem}_{id(path)}"
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -323,3 +329,176 @@ def test_inputs_version_tracks_data_and_ignores_order() -> None:
     a = versioning.inputs_version({"dataset:a": "v1", "dataset:b": "v2"})
     assert a == versioning.inputs_version({"dataset:b": "v2", "dataset:a": "v1"})
     assert a != versioning.inputs_version({"dataset:a": "v1", "dataset:b": "v3"})
+
+
+_STABILITY_MODULE = """
+import functools
+import math
+import statistics
+
+SCALE = 2
+LIMITS = {"a", "b", "c", "d"}
+MARKER = object()
+
+def helper(x):
+    return x * SCALE
+
+def other(x):
+    return x + 1
+
+def many_names(ctx):
+    return math.sqrt(statistics.fmean([helper(1), other(2)])) + len(LIMITS)
+
+def nested(ctx):
+    def outer(x):
+        return [y for y in range(3) if (lambda z: helper(z))(y)]
+    return outer(1)
+
+def membership(ctx):
+    return (lambda k: k in {"alpha", "beta", "gamma", "delta"})("alpha")
+
+def sentinel_default(ctx, missing=MARKER, among=frozenset({"p", "q", "r", "s"})):
+    return missing
+
+exec("def sourceless(ctx): return (lambda: (lambda k: k in {'u', 'v', 'w'}))()('u')")
+
+tripled = functools.partial(helper, 3)
+
+class Scale:
+    def __init__(self, by):
+        self.by = by
+
+    def __call__(self, x):
+        return x * self.by
+
+doubled = Scale(2)
+
+def through_partial(ctx):
+    return tripled()
+
+def through_instance(ctx):
+    return doubled(1)
+
+def helper_default(ctx, rule=helper):
+    return rule(1)
+"""
+
+
+def test_code_version_is_the_same_in_every_process(tmp_path: Path) -> None:
+    """A restart must not look like a code change, or nothing saved is ever reused."""
+    (tmp_path / "stability_probe.py").write_text(_STABILITY_MODULE)
+    names = ["many_names", "nested", "membership", "sentinel_default", "sourceless"]
+    names += ["through_partial", "through_instance", "helper_default"]
+    script = (
+        "import json, stability_probe as m\n"
+        "from elbi_core.versioning import code_version\n"
+        f"print(json.dumps({{n: code_version(getattr(m, n)) for n in {names}}}))"
+    )
+    path = os.pathsep.join([str(tmp_path), *(p for p in sys.path if p)])
+    runs = []
+    for seed in range(5):
+        env = {**os.environ, "PYTHONPATH": path, "PYTHONHASHSEED": str(seed)}
+        # Allocate a different amount first, so equal addresses cannot hide a problem.
+        shifted = f"pad = [object() for _ in range({seed} * 9973)]\n{script}"
+        done = subprocess.run(
+            [sys.executable, "-c", shifted],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        runs.append(json.loads(done.stdout))
+    unstable = [n for n in names if len({run[n] for run in runs}) > 1]
+    assert unstable == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def compute(ctx):\n    def inner(x):\n        return rule(x)\n"
+        "    return inner(1)\n",
+        "def compute(ctx):\n    return sum(rule(x) for x in [1])\n",
+        "def compute(ctx):\n    return (lambda x: rule(x))(1)\n",
+        "def compute(ctx):\n    class Box:\n        value = rule(1)\n"
+        "    return Box.value\n",
+        "def compute(ctx, f=rule):\n    return f(1)\n",
+        "import functools\nbound = functools.partial(rule, 1)\n"
+        "def compute(ctx):\n    return bound()\n",
+        "class Rule:\n    def __call__(self, x):\n        return rule(x)\n"
+        "apply = Rule()\ndef compute(ctx):\n    return apply(1)\n",
+    ],
+    ids=[
+        "inner-function",
+        "generator",
+        "lambda",
+        "class-body",
+        "default",
+        "partial",
+        "callable-instance",
+    ],
+)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("def rule(x):\n    return x * 1\n", "def rule(x):\n    return x * 2\n"),
+        (
+            "LIMIT = 1\ndef rule(x):\n    return x * LIMIT\n",
+            "LIMIT = 2\ndef rule(x):\n    return x * LIMIT\n",
+        ),
+    ],
+    ids=["helper-body", "helper-constant"],
+)
+def test_code_version_tracks_a_helper_used_only_in_nested_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, before: str, after: str
+) -> None:
+    """Missing this edit would serve the old answer as current."""
+    versions = []
+    for i, helper in enumerate([before, after, before]):
+        path = tmp_path / f"nested_{i}.py"
+        path.write_text(helper + body)
+        # Registered under one name, as a project file is, so a class in it is found.
+        module = _load(path, "nested")
+        monkeypatch.setitem(sys.modules, "nested", module)
+        versions.append(code_version(module.compute))
+    assert versions[0] != versions[1]
+    assert versions[0] == versions[2]
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "class Scale:\n    def __init__(self, by):\n        self.by = by\n"
+        "    def __call__(self, x):\n        return x * self.by\n"
+        "scale = Scale(BY)\ndef compute(ctx):\n    return scale(1)\n",
+        "import functools\ndef times(by, x):\n    return x * by\n"
+        "scale = functools.partial(times, BY)\n"
+        "def compute(ctx):\n    return scale(1)\n",
+    ],
+    ids=["callable-instance", "partial"],
+)
+def test_code_version_tracks_what_a_callable_object_was_built_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
+    versions = []
+    for i, by in enumerate(["1", "2", "1"]):
+        path = tmp_path / f"built_{i}.py"
+        path.write_text(module.replace("BY", by))
+        loaded = _load(path, "built")
+        monkeypatch.setitem(sys.modules, "built", loaded)
+        versions.append(code_version(loaded.compute))
+    assert versions[0] != versions[1]
+    assert versions[0] == versions[2]
+
+
+def test_code_version_tracks_a_changed_default() -> None:
+    """Dropping the address from a default's repr must not drop its value."""
+
+    def make(default: object) -> Callable[..., object]:
+        def compute(ctx: object, value: object = default) -> object:
+            return value
+
+        return compute
+
+    assert code_version(make(Decimal("1.0"))) != code_version(make(Decimal("2.0")))
+    assert code_version(make({"a": 1})) != code_version(make({"a": 2}))
+    assert code_version(make(object())) == code_version(make(object()))
