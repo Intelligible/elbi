@@ -63,7 +63,7 @@ jobs:
           cat "$RUNNER_TEMP/anthropic-oidc-proxy.log"
           exit 1
 
-      - uses: alibaba/open-code-review@90457245bcd4a0af3ad32856c8a4f03051c43e5f # v1.14.9
+      - uses: alibaba/open-code-review@0ec4f613d66e1d291b7d424f154235bebafc58bb # v1.14.16
         with:
           ocr_version: '1.12.12'
           llm_url: http://127.0.0.1:${{ env.ANTHROPIC_PROXY_PORT }}/v1/messages
