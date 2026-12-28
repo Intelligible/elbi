@@ -1,8 +1,8 @@
 """Caching: per-derivation policy and the stores that persist outputs.
 
 The policy is :func:`auto` (content-addressed; reuse while code, params, and
-inputs are unchanged) or :func:`never` (always recompute). ``ttl`` adds
-time-bounded staleness; ``deterministic=False`` marks outputs whose bytes are
+inputs are unchanged) or :func:`never` (always recompute). ``ttl`` sets the age at
+which a value is recomputed; ``deterministic=False`` marks outputs whose bytes are
 unstable for identical inputs (e.g. model training). Those are still cached but
 never used for early cutoff.
 
@@ -64,10 +64,8 @@ def derivation_from_tag(tag: str) -> str | None:
 class CachePolicy:
     """How a derivation's output is cached and invalidated.
 
-    A cached value is reused while code, parameters and inputs are unchanged and until
-    it reaches :attr:`max_age`; after that the next read recomputes before it returns.
-    ``ttl`` and ``expire`` both set that age. ``expire`` may not be shorter than
-    ``ttl``, so beside a ``ttl`` it is never reached, and passing both warns.
+    A cached value is reused while code, parameters and inputs are unchanged and it is
+    younger than :attr:`max_age`, which ``ttl`` or ``expire`` sets.
     """
 
     enabled: bool = True
@@ -384,13 +382,18 @@ class LocalCacheStore:
             return key
 
 
+def _temp_beside(path: Path) -> Path:
+    """A temp path of this writer's own, so two writers of one file never share it."""
+    return path.with_suffix(f"{path.suffix}.{secrets.token_hex(8)}.tmp")
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = _temp_beside(path)
     tmp.write_bytes(data)
     tmp.replace(path)
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = _temp_beside(path)
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)

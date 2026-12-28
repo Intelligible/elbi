@@ -102,7 +102,8 @@ def report(ctx): ...  # served; consumes the internal node
 - **The data or code changed, or the `ttl` passed:** the call waits for the recompute and
   returns the new answer. Calls that arrive meanwhile wait for the same recompute.
 - **The recompute fails:** the call returns an error. The earlier value is known to be out
-  of date, so it is not served in its place, and the next call tries again.
+  of date, so it is not served in its place, and the next call tries again. Calls that
+  were waiting on the failed one get the same error.
 
 An agent never has to check whether an answer is current. The guarantee covers what the
 data version can see. An input it cannot, such as an external API, needs a `ttl` or
@@ -121,7 +122,8 @@ that arrives while it runs. For a derivation that takes minutes:
 - **Split it.** Put the slow step in its own derivation and read it from a cheap one. When
   a change leaves the slow step's inputs alone, only the cheap one runs.
 - **Probe large SQL inputs.** Every call fingerprints the inputs, and without a `freshness`
-  query that reads the whole result set.
+  query that reads the whole result set. Calls for the same answer fingerprint one at a
+  time, so a slow fingerprint is paid once per waiting call.
 
 A `ttl` makes a derivation recompute more often, never less: it does not let an old answer
 through while the new one is computed.
@@ -133,6 +135,10 @@ past its `ttl` could be served during a background refresh. Nothing is served pa
 `ttl` now, so `expire` beside a `ttl` is never reached, and passing both raises a
 `FutureWarning`. Drop `expire`, or raise `ttl` if you want values kept for longer. `expire`
 on its own is a hard ceiling, and is enforced even when the inputs have not changed.
+
+A value's age counts from when the run that produced it finished, so a derivation that
+runs longer than its `ttl` is still reused. The limit is read from the derivation on
+every call: lowering it applies to values already stored.
 
 ## The cache CLI
 

@@ -19,7 +19,7 @@ from elbi_core import (
     param,
     serve,
 )
-from elbi_core.cache import LocalCacheStore
+from elbi_core.cache import CachedResult, LocalCacheStore, MemoryCacheStore
 from elbi_core.config import DataBindings
 from elbi_core.metrics.osi import OSI_VERSION
 from elbi_core.runner import _fresh, _output_version
@@ -311,11 +311,32 @@ def test_unpicklable_output_warns_but_runs(sales: tuple[Path, DataBindings]) -> 
     assert callable(result.value)  # the run still returns the value
 
 
-def test_fresh_helper() -> None:
-    from elbi_core.cache import CachedResult
+@pytest.mark.parametrize("stored_limit", [None, 1000.0])
+def test_the_policys_age_limit_applies_to_an_entry_stored_under_another(
+    stored_limit: float | None,
+) -> None:
+    # 0.2.0 stored no limit for an `expire`-only policy, and an entry keeps the limit
+    # it was stored with when the policy's is lowered afterwards.
+    registry = Registry()
+    calls: list[int] = []
 
-    none_ttl = CachedResult(Artifact.text("x"), "ov", computed_at=0.0, ttl=None)
-    assert _fresh(none_ttl, now=1000.0) is True
-    with_ttl = CachedResult(Artifact.text("x"), "ov", computed_at=0.0, ttl=10.0)
-    assert _fresh(with_ttl, now=5.0) is True
-    assert _fresh(with_ttl, now=20.0) is False
+    @derivation(serve=serve.json(), cache=cache.auto(expire=10), registry=registry)
+    def total(ctx: Context) -> Artifact:
+        calls.append(1)
+        return Artifact.json(1)
+
+    store = MemoryCacheStore()
+    version = Runner(registry, store=store).data_version("total")
+    stored = CachedResult(Artifact.json(0), "ov", computed_at=0.0, ttl=stored_limit)
+    store.put(version, stored)
+
+    artifact = Runner(registry, store=store, clock=lambda: 20.0).run("total")
+    assert artifact.value == 1
+    assert len(calls) == 1
+
+
+def test_fresh_helper() -> None:
+    entry = CachedResult(Artifact.text("x"), "ov", computed_at=0.0)
+    assert _fresh(entry, 1000.0, None) is True
+    assert _fresh(entry, 5.0, 10.0) is True
+    assert _fresh(entry, 20.0, 10.0) is False

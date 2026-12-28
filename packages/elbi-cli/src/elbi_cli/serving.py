@@ -1,10 +1,7 @@
-"""Always-current serving for derivations.
+"""Serving that never returns an answer older than its inputs.
 
-A served answer is never older than its inputs: an unchanged derivation is answered from
-memory, and one whose data or code has changed, or which has reached its maximum age, is
-recomputed before the call returns. A recompute that fails raises, since the earlier
-value is known to be out of date. Concurrent calls for the same out-of-date answer share
-one recompute; derivations with caching disabled are always computed fresh.
+An out-of-date derivation is recomputed before the call returns, and a recompute that
+fails raises instead of serving the earlier value.
 """
 
 from __future__ import annotations
@@ -94,9 +91,8 @@ class Serving:
         self._make_runner = make_runner
         self._clock = clock if clock is not None else time.time
         self._last: dict[_Key, Served] = {}
-        # One recompute per key at a time. Held weakly, so a lock lives only while a
-        # call holds or awaits it.
-        self._locks: WeakValueDictionary[_Key, asyncio.Lock] = WeakValueDictionary()
+        # Held weakly, so a turn lives only while a call holds or awaits it.
+        self._locks: WeakValueDictionary[_Key, _Turn] = WeakValueDictionary()
         # The loop keeps only weak references to tasks.
         self._tasks: set[asyncio.Task[tuple[str, Served]]] = set()
         self._audit = audit if audit is not None else NullAuditSink()
@@ -148,11 +144,6 @@ class Serving:
             return outcome, None
 
         runner = self._make_runner()
-        data_version, _inputs = await _versions(runner, name, params)
-        current = self._current(key, data_version, cache.max_age)
-        if current is not None:
-            return self._present(name, contract, "hit", current), data_version
-
         # Shielded, so a client that gives up on a slow derivation does not abandon the
         # run: it finishes, and a retry waits for it instead of starting a second one.
         task = asyncio.create_task(self._recompute(key, runner, name, params))
@@ -164,14 +155,13 @@ class Serving:
     async def _recompute(
         self, key: _Key, runner: Runner, name: str, params: ParamValues
     ) -> tuple[str, Served]:
-        """Compute and remember a current answer, one call at a time per key.
+        """Answer from memory if current, else compute and remember, one call per key.
 
-        Another call may have recomputed while this one waited, and the data may have
-        moved again, so the version is read afresh under the lock. Each caller computes
-        with its own runner and context, so one's failure is never handed to another.
+        The version is read under the lock, because reading it runs any upstream
+        derivation that is out of date.
         """
         max_age = self._registry.get(name).cache.max_age
-        lock = self._locks.setdefault(key, asyncio.Lock())
+        lock = self._locks.setdefault(key, _Turn())
         async with lock:
             data_version, inputs = await _versions(runner, name, params)
             current = self._current(key, data_version, max_age)
@@ -183,7 +173,6 @@ class Serving:
         return "miss", served
 
     def _current(self, key: _Key, version: str, max_age: float | None) -> Served | None:
-        """The remembered answer for ``key`` if it is still current, else ``None``."""
         last = self._last.get(key)
         if last is None or last.data_version != version:
             return None
@@ -298,3 +287,24 @@ async def _in_thread(thunk: Callable[[], _T]) -> _T:
     """Run a blocking no-arg callable in a thread so the loop is never blocked."""
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, thunk)
+
+
+class _Turn:
+    """A lock that raises its holder's failure in the calls that waited behind it."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._failure: Exception | None = None
+
+    async def __aenter__(self) -> None:
+        before = self._failure
+        await self._lock.acquire()
+        failure = self._failure
+        if failure is not None and failure is not before:
+            self._lock.release()
+            raise failure
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        if isinstance(exc_info[1], Exception):
+            self._failure = exc_info[1]
+        self._lock.release()

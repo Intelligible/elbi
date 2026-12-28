@@ -140,7 +140,7 @@ class Runner:
         now = self._clock()
         if plan.policy.enabled and not fresh:
             cached = self._get(plan.data_version)
-            if cached is not None and _fresh(cached, now):
+            if cached is not None and _fresh(cached, now, plan.policy.max_age):
                 return cached.artifact, cached.output_version
 
         resolved_inputs = plan.materialize_inputs()
@@ -156,6 +156,8 @@ class Runner:
         output_version = _output_version(artifact, plan.policy, plan.data_version)
 
         if plan.policy.enabled and not fresh:
+            # Aged from the end of the run, so one longer than its limit can be reused.
+            now = self._clock()
             self._put(
                 plan.data_version,
                 CachedResult(
@@ -305,11 +307,9 @@ def _code_version(derivation: Derivation) -> str:
     return versioning.code_version(derivation.compute)
 
 
-def _fresh(result: CachedResult, now: float) -> bool:
-    """Whether a cached result is within its TTL (content-addressing aside)."""
-    if result.ttl is None:
-        return True
-    return (now - result.computed_at) < result.ttl
+def _fresh(result: CachedResult, now: float, max_age: float | None) -> bool:
+    """Whether a cached result is younger than ``max_age``, not its stored ``ttl``."""
+    return max_age is None or now - result.computed_at < max_age
 
 
 def _output_version(artifact: Artifact, policy: CachePolicy, data_version: str) -> str:

@@ -372,7 +372,7 @@ async def _expect_five(serving: Serving) -> None:
     assert {outcome.text for outcome in outcomes} == {"5"}
 
 
-def test_a_waiting_call_is_not_handed_another_calls_failure() -> None:
+def test_a_waiting_call_gets_the_failure_it_waited_on() -> None:
     registry = Registry()
     started, release = threading.Event(), threading.Event()
     calls: list[int] = []
@@ -395,9 +395,107 @@ def test_a_waiting_call_is_not_handed_another_calls_failure() -> None:
         await asyncio.sleep(0.05)
         assert len(calls) == 1  # the second call is waiting, not computing
         release.set()
-        with pytest.raises(RuntimeError, match="boom"):
+        for waited in (first, second):
+            with pytest.raises(RuntimeError, match="boom"):
+                await waited
+        assert len(calls) == 1
+        assert (await serving.serve("value")).text == "2"
+
+    asyncio.run(scenario())
+
+
+def _report_over_a_slow_step(
+    tmp_path: Path,
+) -> tuple[Serving, list[int], threading.Event, threading.Event]:
+    """A served ``report`` over an internal ``slow_step`` that waits to be released."""
+    (tmp_path / "n.csv").write_text("value\n2\n", encoding="utf-8")
+    registry = Registry()
+    started, release = threading.Event(), threading.Event()
+    slow_calls: list[int] = []
+
+    @derivation(inputs={"n": Dataset("n")}, registry=registry, name="slow_step")
+    def slow_step(ctx: Context) -> Artifact:
+        slow_calls.append(1)
+        started.set()
+        release.wait(10)
+        return Artifact.json(int(ctx.input("n").rows[0]["value"]))
+
+    @derivation(
+        inputs={"s": slow_step}, serve=serve.json(), registry=registry, name="report"
+    )
+    def report(ctx: Context) -> Artifact:
+        return Artifact.json(ctx.input("s").value)
+
+    store = LocalCacheStore(tmp_path / "cache")
+    serving = Serving(
+        registry,
+        lambda: Runner(
+            registry,
+            bindings=DataBindings(bindings={"n": "n.csv"}),
+            base_dir=tmp_path,
+            store=store,
+        ),
+    )
+    return serving, slow_calls, started, release
+
+
+def test_concurrent_calls_share_one_run_of_an_upstream_step(tmp_path: Path) -> None:
+    # docs/caching.md tells users to put a slow step in its own derivation, and says
+    # calls that arrive during a recompute wait for it.
+    serving, slow_calls, started, release = _report_over_a_slow_step(tmp_path)
+
+    async def scenario() -> None:
+        calls = [asyncio.create_task(serving.serve("report")) for _ in range(4)]
+        await asyncio.to_thread(started.wait, 10)
+        await asyncio.sleep(0.05)  # long enough for another call to start its own run
+        release.set()
+        outcomes = await asyncio.gather(*calls)
+        assert {outcome.text for outcome in outcomes} == {"2"}
+        assert len(slow_calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_retry_after_a_timeout_joins_an_upstream_run(tmp_path: Path) -> None:
+    serving, slow_calls, started, release = _report_over_a_slow_step(tmp_path)
+
+    async def scenario() -> None:
+        first = asyncio.create_task(serving.serve("report"))
+        await asyncio.to_thread(started.wait, 10)
+        first.cancel()  # what a client's timeout does to the call
+        with pytest.raises(asyncio.CancelledError):
             await first
-        assert (await second).text == "2"
+        retry = asyncio.create_task(serving.serve("report"))
+        await asyncio.sleep(0.05)
+        release.set()
+        assert (await retry).text == "2"
+        assert len(slow_calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_run_longer_than_its_ttl_is_still_reused() -> None:
+    registry = Registry()
+    now = [0.0]
+    calls: list[int] = []
+
+    @derivation(
+        serve=serve.json(), cache=cache.auto(ttl=10), registry=registry, name="v"
+    )
+    def value(ctx: Context) -> Artifact:
+        calls.append(1)
+        now[0] += 30  # the run takes three times its ttl
+        return Artifact.json(len(calls))
+
+    serving = Serving(
+        registry, lambda: Runner(registry, clock=lambda: now[0]), clock=lambda: now[0]
+    )
+
+    async def scenario() -> None:
+        assert (await serving.serve("v")).text == "1"
+        assert (await serving.serve("v")).status == "hit"
+        now[0] += 10  # the ttl, counted from when the run finished
+        assert (await serving.serve("v")).text == "2"
 
     asyncio.run(scenario())
 

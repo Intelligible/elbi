@@ -123,6 +123,29 @@ def test_local_store_dedupes_blobs(tmp_path: Path) -> None:
     assert len(list((root / "ac").glob("*.json"))) == 2
 
 
+def test_local_store_survives_a_second_writer_of_the_same_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Calls that compute the same result at once each store it; the second writer here
+    # finishes between the first one's write and its rename.
+    store = LocalCacheStore(tmp_path)
+    rename = Path.replace
+    interrupted: list[Path] = []
+
+    def rename_after_a_second_writer(self: Path, target: Path) -> Path:
+        if not interrupted:
+            interrupted.append(self)
+            store.put("dv1", _result())
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "replace", rename_after_a_second_writer)
+    store.put("dv1", _result())
+
+    assert interrupted
+    got = store.get("dv1")
+    assert got is not None and got.artifact.value == [{"a": 1}]
+
+
 def test_local_store_invalidate_tag(tmp_path: Path) -> None:
     store = LocalCacheStore(tmp_path / "cache")
     store.put("a", _result(tags=("keep",)))
