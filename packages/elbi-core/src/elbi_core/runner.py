@@ -11,6 +11,7 @@ cutoff.
 
 from __future__ import annotations
 
+import secrets
 import time
 import warnings
 from collections.abc import Callable, Mapping
@@ -50,7 +51,7 @@ from .semantic_model import SemanticModel
 ParamValues = Mapping[str, Any]
 
 
-#: How often a run starts over because a dataset was replaced as it was being read.
+#: How many times a run reads a dataset that is replaced as it is being read.
 _READ_ATTEMPTS = 3
 
 
@@ -64,8 +65,9 @@ class VersionedResult:
 
     artifact: Artifact
     data_version: str
-    code_version: str
     input_versions: dict[str, str]
+    # Datasets that changed during every read of them.
+    moving: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -123,8 +125,8 @@ class Runner:
         return VersionedResult(
             artifact=artifact,
             data_version=plan.data_version,
-            code_version=plan.code_version,
             input_versions=dict(plan.input_versions),
+            moving=tuple(sorted(plan.moving)),
         )
 
     def serve(self, name: str, params: ParamValues | None = None) -> str:
@@ -252,10 +254,16 @@ class Runner:
                 return self._resolve_once(name, params, stack, fresh=fresh)
             except _DatasetChangedError:
                 continue
-        return self._resolve_once(name, params, stack, fresh=fresh)
+        return self._resolve_once(name, params, stack, fresh=fresh, last=True)
 
     def _resolve_once(
-        self, name: str, params: ParamValues, stack: tuple[str, ...], *, fresh: bool
+        self,
+        name: str,
+        params: ParamValues,
+        stack: tuple[str, ...],
+        *,
+        fresh: bool,
+        last: bool = False,
     ) -> tuple[Artifact, str, _Plan]:
         plan = self._plan(name, params, stack)
         now = self._clock()
@@ -265,7 +273,13 @@ class Runner:
                 self._remember(name, plan, cached.computed_at)
                 return cached.artifact, cached.output_version, plan
 
-        resolved_inputs = plan.materialize_inputs()
+        resolved_inputs, moved = plan.materialize_inputs(last)
+        if moved:
+            # No fingerprint describes what was read, so nothing may match this result.
+            plan.data_version = versioning.compose(
+                plan.data_version, secrets.token_hex(8)
+            )
+            plan.moving |= moved
         artifact = coerce_artifact(
             self._executor.run(plan.derivation, Context(resolved_inputs, plan.params))
         )
@@ -276,6 +290,8 @@ class Runner:
                     "its result was discarded; run it again"
                 )
         output_version = _output_version(artifact, plan.policy, plan.data_version)
+        if moved:
+            return artifact, output_version, plan
 
         if plan.policy.enabled and not fresh:
             # Aged from the end of the run, so one longer than its limit can be reused.
@@ -305,6 +321,7 @@ class Runner:
         dataset_inputs: dict[str, tuple[str, Table | None]] = {}
         upstream_inputs: dict[str, Artifact] = {}
         semantic_inputs: dict[str, SemanticModel] = {}
+        moving: set[str] = set()
 
         for key, dataset in derivation.dataset_inputs().items():
             version, preloaded = self._bindings.version(dataset.name, self._base_dir)
@@ -318,9 +335,10 @@ class Runner:
             file_inputs[key] = handle
 
         for key, upstream in derivation.derivation_inputs().items():
-            artifact, output_version, _ = self._resolve(
+            artifact, output_version, source = self._resolve(
                 upstream.name, {}, (*stack, name)
             )
+            moving |= source.moving
             input_versions[f"derivation:{key}"] = output_version
             upstream_inputs[key] = artifact
 
@@ -340,8 +358,9 @@ class Runner:
             input_versions=input_versions,
         )
 
-        def materialize_inputs() -> dict[str, Any]:
+        def materialize_inputs(last: bool) -> tuple[dict[str, Any], set[str]]:
             resolved: dict[str, Any] = {}
+            moved: set[str] = set()
             for key, (dataset_name, preloaded) in dataset_inputs.items():
                 if preloaded is not None:
                     resolved[key] = preloaded
@@ -351,15 +370,20 @@ class Runner:
                 )
                 # Read after the version, so check that they describe the same data.
                 version, _ = self._bindings.version(dataset_name, self._base_dir)
-                if version != input_versions[f"dataset:{key}"]:
-                    raise _DatasetChangedError(
+                if version == input_versions[f"dataset:{key}"]:
+                    continue
+                if not last:
+                    raise _DatasetChangedError(dataset_name)
+                if not self._bindings.reads_are_consistent(dataset_name):
+                    raise DataBindingError(
                         f"dataset {dataset_name!r} kept changing while it was being "
                         "read, so no result was saved; run it again"
                     )
+                moved.add(dataset_name)
             resolved.update(file_inputs)
             resolved.update(upstream_inputs)
             resolved.update(semantic_inputs)
-            return resolved
+            return resolved, moved
 
         return _Plan(
             derivation=derivation,
@@ -370,6 +394,7 @@ class Runner:
             policy=policy,
             materialize_inputs=materialize_inputs,
             files=file_inputs,
+            moving=moving,
         )
 
     def _get(self, data_version: str) -> CachedResult | None:
@@ -407,8 +432,9 @@ class _Plan:
         code_version: str,
         input_versions: Mapping[str, str],
         policy: CachePolicy,
-        materialize_inputs: Callable[[], dict[str, Any]],
+        materialize_inputs: Callable[[bool], tuple[dict[str, Any], set[str]]],
         files: Mapping[str, FileInput],
+        moving: set[str],
     ) -> None:
         self.derivation = derivation
         self.params = params
@@ -418,6 +444,7 @@ class _Plan:
         self.policy = policy
         self.materialize_inputs = materialize_inputs
         self.files = files
+        self.moving = moving
 
 
 def _input_name(derivation: Derivation, version_key: str) -> str:

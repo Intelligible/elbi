@@ -67,6 +67,7 @@ class Served:
     # Whether this was read back from an earlier run's stored result.
     reused: bool = False
     previous: PreviousAnswer | None = None
+    moving: tuple[str, ...] = ()
 
     @cached_property
     def output_hash(self) -> str:
@@ -156,6 +157,7 @@ class Serving:
                 self._clock(),
                 inputs_version(result.input_versions),
                 None,
+                moving=result.moving,
             )
             outcome = self._present(name, contract, "uncached", served)
             return outcome, None
@@ -187,11 +189,14 @@ class Serving:
             stored_at = await _in_thread(lambda: runner.computed_at(data_version))
             result = await self._compute(runner, name, params)
             served = await self._served(runner, result)
-            served = replace(
-                served,
-                reused=stored_at is not None and stored_at == served.cached_at,
-                previous=await _in_thread(lambda: runner.previous_answer(name, params)),
-            )
+            # An answer that was not stored is not the one `previous_answer` describes.
+            if served.cached_at is not None:
+                previous = await _in_thread(
+                    lambda: runner.previous_answer(name, params)
+                )
+                served = replace(
+                    served, reused=stored_at == served.cached_at, previous=previous
+                )
             self._last[key] = served
         return "miss", served
 
@@ -232,6 +237,7 @@ class Serving:
             computed_at,
             inputs_version(result.input_versions),
             cached_at,
+            moving=result.moving,
         )
 
     def _present(
@@ -318,6 +324,11 @@ def _freshness(
         said.append(
             f"Saved result from {_iso_utc(served.cached_at)}. "
             "Its inputs and code have not changed since."
+        )
+    elif served.moving:
+        said.append(
+            f"{', '.join(served.moving)} kept changing while it was read. This answer "
+            "describes one moment, and asking again may give a different one."
         )
     previous = served.previous
     if previous is not None and now - served.computed_at < _PREVIOUS_MAX_AGE:

@@ -492,6 +492,10 @@ class DataBindings:
         table = _run_sql(spec, query=spec.query, table=spec.table)
         return versioning.hash_json(table.rows), table
 
+    def reads_are_consistent(self, dataset: str) -> bool:
+        """Whether one read sees a single state; a file can be half written."""
+        return not isinstance(self._require(dataset), str)
+
     def wiring_problems(
         self,
         dataset_names: Iterable[str],
