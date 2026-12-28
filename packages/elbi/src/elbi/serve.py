@@ -637,19 +637,18 @@ def build(
 
         Run on view rather than at sync time, since producing it means executing the
         derivation against bound data; the runner caches, so a repeat view is cheap.
-        Returns None when the derivation is internal (no serve contract) or its data
-        is unavailable, so the detail view simply omits the output.
+        Returns None when the derivation is internal (no serve contract), its data is
+        unavailable or it fails, so the detail view simply omits the output.
 
-        Also None when a policy applies to the caller. The runner renders to text, so a
-        column mask cannot be applied to the result after the fact, and serving it
-        unnarrowed would disclose exactly what the policy withholds. The narrowed rows
-        stay reachable through the served path.
+        No policy is applied here: the runner renders to text, which a column mask
+        cannot narrow afterwards, so the app withholds the output before calling this.
         """
-        # ponytail: withheld, not narrowed. Narrowing here needs the artifact rather
-        # than the runner's rendering, which is what Serving already does; route this
         try:
             return make_runner().serve(name)
         except ElbiError:
+            return None
+        except Exception:
+            logger.exception("derivation %s failed while rendering its output", name)
             return None
 
     class _Operations:

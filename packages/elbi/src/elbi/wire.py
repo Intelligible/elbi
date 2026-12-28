@@ -10,7 +10,7 @@ snake_case.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -100,6 +100,15 @@ class DerivationDetail(DerivationSummary):
     rendered: str | None = None
     attestation: dict[str, Any] | None = None
     assumptions: list[str] = []
+
+
+class DerivationCurrentOutput(Wire):
+    """What a derivation returns on today's data, against the output saved with it."""
+
+    #: ``unknown`` when it could not be run, or when its output is withheld.
+    status: Literal["current", "changed", "unknown"]
+    #: The new output, only when it differs from the saved one.
+    rendered: str | None = None
 
 
 class Job(Wire):

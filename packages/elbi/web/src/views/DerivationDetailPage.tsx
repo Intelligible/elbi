@@ -31,10 +31,12 @@ import {
   type CertifiedRun,
   certificatePdfUrl,
   certificateUrl,
+  type DerivationCurrentOutput,
   type DerivationDetail,
   derivationExportUrl,
   derivationHtmlExportUrl,
   getDerivation,
+  getDerivationCurrentOutput,
   getDerivationHistory,
 } from "@/lib/chat"
 import { notebookFromDerivation } from "@/lib/notebooks"
@@ -46,6 +48,7 @@ export function DerivationDetailPage() {
   useEffect(() => {
     getDerivation(name).then((r) => setD(r ?? "missing"))
   }, [name])
+  const current = useCurrentOutput(name)
 
   if (d === null) return <SceneSkeleton />
 
@@ -62,6 +65,10 @@ export function DerivationDetailPage() {
     )
   }
 
+  // A project file's output is computed for this view; any other was saved earlier.
+  const saved = d.origin !== "repo" && !!d.rendered
+  const changed = saved && current?.status === "changed"
+
   return (
     <Scene>
       <SceneHeader
@@ -71,7 +78,7 @@ export function DerivationDetailPage() {
         mono
         title={d.name}
         description={d.question}
-        badges={d.verdict && <VerdictBadge verdict={d.verdict} />}
+        badges={d.verdict && !changed && <VerdictBadge verdict={d.verdict} />}
         actions={
           <Button
             variant="outline"
@@ -88,7 +95,7 @@ export function DerivationDetailPage() {
         aside={
           <>
             {d.verdict && (
-              <ScenePanelLabel label="Verdict">
+              <ScenePanelLabel label={changed ? "Verdict on the saved output" : "Verdict"}>
                 <VerdictBadge verdict={d.verdict} />
               </ScenePanelLabel>
             )}
@@ -173,6 +180,16 @@ export function DerivationDetailPage() {
           </>
         }
       >
+        {saved && <SavedOutputNote current={current} savedAt={d.createdAt} />}
+
+        {changed && (
+          <SceneSection title="Current output">
+            <div className="overflow-x-auto rounded-lg border border-border bg-card p-4">
+              <Streamdown>{current.rendered ?? ""}</Streamdown>
+            </div>
+          </SceneSection>
+        )}
+
         {d.assumptions.length > 0 && (
           <div className="rounded-lg border border-[var(--caution)]/25 bg-caution-tint px-3.5 py-3">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-caution">
@@ -201,7 +218,9 @@ export function DerivationDetailPage() {
           // Only a sound verdict earns the word "verified": a derivation with no claim is
           // never oracle-gated, so calling its output verified would assert a check that
           // never ran.
-          <SceneSection title={d.verdict === "sound" ? "Verified output" : "Output"}>
+          <SceneSection
+            title={changed ? "Saved output" : d.verdict === "sound" ? "Verified output" : "Output"}
+          >
             <div className="overflow-x-auto rounded-lg border border-border bg-card p-4">
               <Streamdown>{d.rendered}</Streamdown>
             </div>
@@ -261,6 +280,53 @@ export function DerivationDetailPage() {
         )}
       </SceneBody>
     </Scene>
+  )
+}
+
+// What the derivation returns on today's data. Null until the answer arrives, which for a slow
+// derivation whose data changed takes as long as running it again.
+function useCurrentOutput(name: string): DerivationCurrentOutput | null {
+  const [current, setCurrent] = useState<DerivationCurrentOutput | null>(null)
+  useEffect(() => {
+    let left = false
+    setCurrent(null)
+    getDerivationCurrentOutput(name).then((r) => {
+      if (!left) setCurrent(r)
+    })
+    return () => {
+      left = true
+    }
+  }, [name])
+  return current
+}
+
+// Says when the output on the page was saved, unless it is known to be current.
+function SavedOutputNote({
+  current,
+  savedAt,
+}: {
+  current: DerivationCurrentOutput | null
+  savedAt: string
+}) {
+  if (current?.status === "current") return null
+  const date = new Date(savedAt).toLocaleDateString()
+  if (current === null) {
+    return (
+      <p role="status" className="text-sm text-text-secondary">
+        Saved on {date}. Checking whether it is still current…
+      </p>
+    )
+  }
+  return (
+    <div
+      role="status"
+      className="flex gap-2 rounded-lg border border-[var(--caution)]/25 bg-caution-tint px-3.5 py-3 text-sm text-foreground/90"
+    >
+      <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-caution" />
+      {current.status === "changed"
+        ? `The result has changed since this was saved on ${date}. The finding, verdict and checks on this page are about the saved output.`
+        : `This was saved on ${date}. elbi could not check whether it is still current.`}
+    </div>
   )
 }
 

@@ -61,6 +61,9 @@ def render(
     name: str,
     title: str,
     output: str = "",
+    saved_at: datetime | None = None,
+    status: str = "current",
+    current_output: str = "",
     finding: str = "",
     verdict: str | None = None,
     exported_at: datetime,
@@ -72,13 +75,31 @@ def render(
     claim: Mapping[str, Any] | None = None,
     source: str = "",
 ) -> str:
-    """The snapshot page for a derivation, as HTML text."""
+    """The snapshot page for a derivation, as HTML text.
+
+    ``status`` says whether ``output``, saved at ``saved_at``, is still what the
+    derivation returns: ``current``, ``changed`` (to ``current_output``) or ``unknown``.
+    """
     # In UTC and said so: the page runs no script, so it cannot localize for a reader.
     at = exported_at.astimezone(timezone.utc)
     verified = verdict == "sound"
-    # No verdict, no label: the app shows no badge then either.
-    label = _label(verdict)
+    changed = status == "changed"
+    # No verdict, no label: the app shows no badge then either. Nor for a changed
+    # result, whose verdict was given to the earlier one.
+    label = "" if changed else _label(verdict)
     sections = []
+    if saved_at is not None and status != "current":
+        day = f"{saved_at.day} {saved_at:%b %Y}"
+        note = (
+            f"The result has changed since this was saved on {day}. The finding, "
+            "verdict and checks on this page are about the saved output."
+            if changed
+            else f"This was saved on {day}. elbi could not check whether it is still "
+            "current."
+        )
+        sections.append(_plain_section("Saved result", f"<p>{note}</p>", "caution"))
+    if changed:
+        sections.append(_section("Current output", current_output))
     if data_hash:
         sections.append(
             _plain_section("Data hash", f'<code class="hash">{_e(data_hash)}</code>')
@@ -93,7 +114,8 @@ def render(
     if finding:
         sections.append(_section("Finding", finding))
     if output:
-        sections.append(_section("Verified output" if verified else "Output", output))
+        heading = "Verified output" if verified else "Output"
+        sections.append(_section("Saved output" if changed else heading, output))
     if checks:
         sections.append(
             _plain_section(
