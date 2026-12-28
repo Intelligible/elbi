@@ -5598,11 +5598,13 @@ def create_app(
         """
         if _withholds(row.name) or render_derivation is None:
             return WireDerivationCurrentOutput(status="unknown")
+        # With nothing saved, the detail view already shows today's output.
+        if not row.rendered:
+            return WireDerivationCurrentOutput(status="current")
         now = await run_in_threadpool(render_derivation, row.name)
         if now is None:
             return WireDerivationCurrentOutput(status="unknown")
-        # With nothing saved, the detail view already shows today's output.
-        if not row.rendered or now == row.rendered:
+        if now == row.rendered:
             return WireDerivationCurrentOutput(status="current")
         return WireDerivationCurrentOutput(status="changed", rendered=now)
 

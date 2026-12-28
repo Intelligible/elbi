@@ -150,4 +150,29 @@ describe("DerivationDetailPage saved output", () => {
     await screen.findByRole("heading", { name: "Verified output" })
     await waitFor(() => expect(screen.queryByRole("status")).toBeNull())
   })
+
+  it("treats a project file's output as computed for this view, not saved", async () => {
+    vi.mocked(getDerivation).mockResolvedValue({ ...SAVED, origin: "repo" })
+    vi.mocked(getDerivationCurrentOutput).mockResolvedValueOnce({
+      status: "changed",
+      rendered: "total is 9",
+    })
+    renderPage()
+    await screen.findByRole("heading", { name: "Verified output" })
+    await waitFor(() => expect(getDerivationCurrentOutput).toHaveBeenCalled())
+    expect(screen.queryByRole("status")).toBeNull()
+    expect(screen.queryByText("total is 9")).toBeNull()
+  })
+
+  it("adds no note when the output is withheld", async () => {
+    vi.mocked(getDerivation).mockResolvedValue({ ...DETAIL, rendered: null })
+    vi.mocked(getDerivationCurrentOutput).mockResolvedValueOnce({
+      status: "unknown",
+      rendered: null,
+    })
+    renderPage()
+    await screen.findByText("does x move y?")
+    await waitFor(() => expect(getDerivationCurrentOutput).toHaveBeenCalled())
+    expect(screen.queryByRole("status")).toBeNull()
+  })
 })

@@ -304,6 +304,29 @@ def test_repo_derivation_detail_shows_source_and_renders_output(
     assert detail["claim"] is None  # a human derivation has no oracle claim
 
 
+def test_repo_derivation_with_nothing_saved_is_not_run_to_check_it(
+    tmp_path: object,
+) -> None:
+    from pathlib import Path
+
+    store = open_store(f"sqlite:{Path(str(tmp_path)) / 'repo3.db'}")
+    store.save_derivation(
+        Derivation(
+            name="orders", question="x", source="def orders(ctx): ...", origin="repo"
+        )
+    )
+    runs: list[str] = []
+    app = create_app(
+        load_datasets=dict,
+        store=store,
+        render_derivation=lambda name: runs.append(name),
+    )
+    with TestClient(app) as http:
+        current = http.get("/api/derivations/orders/current").json()
+    assert current == {"status": "current", "rendered": None}
+    assert runs == []
+
+
 def test_repo_derivation_detail_omits_output_when_unrenderable(
     tmp_path: object,
 ) -> None:

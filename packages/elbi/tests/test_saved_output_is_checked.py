@@ -123,6 +123,21 @@ def test_an_output_that_cannot_be_checked_is_not_called_current(
         assert "could not check whether it is still current" in _page(http)
 
 
+def test_an_analysis_that_crashes_is_not_a_server_error(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from elbi_core import Runner
+
+    def crash(*_args: object, **_kwargs: object) -> str:
+        raise ZeroDivisionError("division by zero")
+
+    with TestClient(_build(project)) as http:
+        _save_as_an_agent(http)
+        monkeypatch.setattr(Runner, "serve", crash)
+        assert _current(http) == {"status": "unknown", "rendered": None}
+        assert "could not check whether it is still current" in _page(http)
+
+
 def test_a_withheld_output_is_not_recomputed_and_shown(project: Path) -> None:
     app = _build(project)
     with TestClient(app) as http:
