@@ -3,7 +3,7 @@
 The command-line interface for [elbi](https://github.com/Intelligible/elbi).
 
 ```bash
-uv tool install elbi-cli
+uv tool install --python 3.12 elbi-cli
 ```
 
 ```
@@ -14,6 +14,6 @@ elbi validate        Validate the project and its derivations against the spec.
 
 Installing `elbi-cli` alone gives you `init`, `mcp`, and `validate` with no
 heavier dependencies. For the chat UI too (`elbi serve`), install
-`elbi` instead: `uv tool install elbi`.
+`elbi` instead: `uv tool install --python 3.12 elbi`.
 
 Licensed under [Apache-2.0](https://github.com/Intelligible/elbi/blob/main/LICENSE).

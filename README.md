@@ -25,7 +25,7 @@ elbi is an open-source data-science harness for the agent you already use. With 
 It runs on your machine. There's no account to create.
 
 ```bash
-uv tool install elbi          # install elbi
+uv tool install --python 3.12 elbi   # install elbi
 elbi init acme-data-context   # set up an example project
 cd acme-data-context
 elbi mcp                      # serve elbi over MCP
@@ -190,7 +190,18 @@ Data come from local files (CSV, JSON, Parquet) or a SQL database ([Data sources
 ## Installation
 
 ```bash
-uv tool install elbi
+uv tool install --python 3.12 elbi
+```
+
+elbi runs on Python 3.10 to 3.13. `--python 3.12` keeps `uv` from picking a newer
+interpreter that some of elbi's dependencies have no builds for yet.
+
+The full install is about 2 GB, most of it for the browser app and model training. If you
+only connect your own agent over MCP, `elbi-cli` gives you the same `elbi init` and
+`elbi mcp` commands in about 250 MB:
+
+```bash
+uv tool install --python 3.12 elbi-cli
 ```
 
 Then connect your client (see [Connecting Clients](#connecting-clients) above). `elbi update` tells you whether a newer release exists and prints the right command for however you installed it. See [Upgrading](docs/upgrading.md).
