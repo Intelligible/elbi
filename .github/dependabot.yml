@@ -81,6 +81,10 @@ updates:
       vitest:
         patterns: ["vitest", "@vitest/*"]
         update-types: ["major", "minor", "patch"]
+      # The same for storybook: each of its packages peers on the others' major.
+      storybook:
+        patterns: ["storybook", "@storybook/*"]
+        update-types: ["major", "minor", "patch"]
       # Majors stay out of the groups so one redesigned package cannot hold twenty
       # ordinary updates behind it -- react-grid-layout 2 and @tanstack/react-table 9
       # arrived inside a group of 23 and failed the whole pull request. Excluded here,
