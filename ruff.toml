@@ -42,6 +42,10 @@ convention = "google"
 # The benchmark trap generators build synthetic datasets with seeded `random`; the
 # pseudo-random source is intentional (reproducible fixtures, not cryptography).
 "benchmark/generators.py" = ["S311"]
+# The adoption experiment starts elbi and the claude CLI from fixed argument lists, and its
+# order data are seeded. Its saved analyses are short sources handed to elbi as they are.
+"benchmark/agent_adoption/run.py" = ["S311", "S603"]
+"benchmark/agent_adoption/saved/*.py" = ["D", "E501"]
 "examples/04_components/fixtures/generate_customers.py" = ["S311"]
 # Notebook cells run under the notebook runtime, which injects ``data`` (the bound
 # datasets) and carries state across cells; neither is visible to static analysis.
