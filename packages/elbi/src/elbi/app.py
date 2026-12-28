@@ -4620,9 +4620,10 @@ def create_app(
     async def registered_model_schema(name: str, version: str) -> dict[str, Any]:
         """A version's serving contract: signature and the logged input example."""
         try:
-            return await run_in_threadpool(
+            schema: dict[str, Any] = await run_in_threadpool(
                 _model_service().registry().schema, name, version
             )
+            return schema
         except ModelError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
