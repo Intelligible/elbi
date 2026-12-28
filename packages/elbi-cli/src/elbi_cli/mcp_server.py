@@ -484,11 +484,7 @@ def _advertise_tool_changes(server: MCPServer) -> None:
 async def _report_while_working(
     ctx: ServerRequestContext[Any, Any], call_next: CallNext
 ) -> HandlerResult:
-    """Send progress while a tool call runs, so a client does not take it for dead.
-
-    Claude Code gives up on a call that is silent for 5 minutes. Does nothing for a
-    client that did not ask for progress.
-    """
+    """Send progress while a tool call runs, to a client that asked for it."""
     if ctx.method != "tools/call":
         return await call_next(ctx)
 

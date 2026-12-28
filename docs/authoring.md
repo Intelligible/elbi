@@ -151,7 +151,7 @@ Agent-generated source is untrusted, so it never runs in the host process. The
   agent-authored derivations are served correctly while human ones stay fast.
 
 One run of an agent-authored derivation is stopped after 5 minutes. For slower analyses,
-set the limit in seconds in `elbi.yaml` and restart `elbi`:
+set the limit in seconds, up to 604800 (7 days), in `elbi.yaml` and restart `elbi`:
 
 ```yaml
 sandbox_timeout: 1800
@@ -159,8 +159,9 @@ sandbox_timeout: 1800
 
 Saving a derivation runs it twice, to check that it is reproducible, so a 20-minute
 analysis takes about 40 minutes to save. With the subprocess sandbox the same number also
-caps CPU time across all cores, so code that uses several cores can need a higher limit
-than its running time. Project files run in-process and have no limit.
+caps the CPU time of each process, unless the derivation declares dependencies, so code
+that uses several cores can need a higher limit than its running time. Project files run
+in-process and have no limit.
 
 While a tool call runs, the server reports progress every 30 seconds, so a client that
 supports MCP progress keeps waiting. A client with a fixed limit on tool calls may still

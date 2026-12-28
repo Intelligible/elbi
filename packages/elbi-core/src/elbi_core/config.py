@@ -39,6 +39,8 @@ _SCANNABLE_SUFFIXES = {".parquet", ".csv", ".json", ".ndjson", ".jsonl"}
 #: Seconds one run of an agent-authored derivation may take when a project does not say:
 #: room to fit a model, while still ending a run that would never finish.
 DEFAULT_SANDBOX_TIMEOUT = 300.0
+#: The longest ``sandbox_timeout`` accepted: 7 days, below where OS waits overflow.
+MAX_SANDBOX_TIMEOUT = 604_800.0
 
 _ENV_REF = re.compile(r"^env\(([A-Za-z_][A-Za-z0-9_]*)\)$")
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -221,11 +223,11 @@ class ProjectConfig:
             isinstance(sandbox_timeout, bool)
             or not isinstance(sandbox_timeout, int | float)
             or not math.isfinite(sandbox_timeout)
-            or sandbox_timeout < 1
+            or not 1 <= sandbox_timeout <= MAX_SANDBOX_TIMEOUT
         ):
             raise ConfigError(
-                f"{path}: 'sandbox_timeout' must be a number of seconds, at least 1, "
-                f"not {sandbox_timeout!r}"
+                f"{path}: 'sandbox_timeout' must be a number of seconds from 1 to "
+                f"{MAX_SANDBOX_TIMEOUT:g}, not {sandbox_timeout!r}"
             )
 
         profiles = _parse_compute_profiles(data.get("compute_profiles", []), path)

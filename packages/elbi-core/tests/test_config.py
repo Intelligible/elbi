@@ -638,10 +638,13 @@ def test_project_config_sandbox_timeout(tmp_path: Path) -> None:
     assert ProjectConfig.load(path).sandbox_timeout == 300
     path.write_text("project: acme\nsandbox_timeout: 1800\n", encoding="utf-8")
     assert ProjectConfig.load(path).sandbox_timeout == 1800
+    path.write_text("project: acme\nsandbox_timeout: 604800\n", encoding="utf-8")
+    assert ProjectConfig.load(path).sandbox_timeout == 604800
 
 
 @pytest.mark.parametrize(
-    "bad", ["0", "-5", "0.5", "yes", "30m", ".inf", ".nan", "null"]
+    "bad",
+    ["0", "-5", "0.5", "yes", "30m", ".inf", ".nan", "null", "604801", "3000000"],
 )
 def test_project_config_bad_sandbox_timeout(tmp_path: Path, bad: str) -> None:
     path = tmp_path / "elbi.yaml"
