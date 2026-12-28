@@ -1,8 +1,8 @@
 """Caching: per-derivation policy and the stores that persist outputs.
 
 The policy is :func:`auto` (content-addressed; reuse while code, params, and
-inputs are unchanged) or :func:`never` (always recompute). ``ttl`` adds
-time-bounded staleness; ``deterministic=False`` marks outputs whose bytes are
+inputs are unchanged) or :func:`never` (always recompute). ``ttl`` sets the age at
+which a value is recomputed; ``deterministic=False`` marks outputs whose bytes are
 unstable for identical inputs (e.g. model training). Those are still cached but
 never used for early cutoff.
 
@@ -21,6 +21,7 @@ import pickle
 import secrets
 import shutil
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,10 +64,8 @@ def derivation_from_tag(tag: str) -> str | None:
 class CachePolicy:
     """How a derivation's output is cached and invalidated.
 
-    Within ``ttl`` a cached value is served as-is; past ``ttl`` it is served stale
-    while refreshing in the background; past ``expire`` the next read blocks for a
-    fresh recompute and never serves something older. ``expire`` bounds
-    stale-if-error so a perpetually-failing refresh cannot serve stale forever.
+    A cached value is reused while code, parameters and inputs are unchanged and it is
+    younger than :attr:`max_age`, which ``ttl`` or ``expire`` sets.
     """
 
     enabled: bool = True
@@ -84,6 +83,22 @@ class CachePolicy:
                 raise ValueError("cache expire must be positive")
             if self.ttl is not None and self.expire < self.ttl:
                 raise ValueError("cache expire must be >= ttl")
+            if self.ttl is not None:
+                # FutureWarning, not DeprecationWarning: Python hides the latter outside
+                # `__main__`, and derivations live in imported modules.
+                warnings.warn(
+                    "cache `expire` has no effect beside `ttl` and combining them is "
+                    "deprecated: a value past its `ttl` is recomputed before it is "
+                    "served, so none reaches `expire`. Drop `expire`, or raise `ttl` "
+                    "to keep serving a value for longer.",
+                    FutureWarning,
+                    stacklevel=4,
+                )
+
+    @property
+    def max_age(self) -> float | None:
+        """The age in seconds at which a value is recomputed, or ``None`` for never."""
+        return self.ttl if self.ttl is not None else self.expire
 
 
 def auto(
@@ -367,13 +382,18 @@ class LocalCacheStore:
             return key
 
 
+def _temp_beside(path: Path) -> Path:
+    """A temp path of this writer's own, so two writers of one file never share it."""
+    return path.with_suffix(f"{path.suffix}.{secrets.token_hex(8)}.tmp")
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = _temp_beside(path)
     tmp.write_bytes(data)
     tmp.replace(path)
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = _temp_beside(path)
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)

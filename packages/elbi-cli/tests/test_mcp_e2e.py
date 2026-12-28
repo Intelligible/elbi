@@ -576,11 +576,11 @@ def _verify(server: Any, arguments: dict[str, Any]) -> str:
     return asyncio.run(run())
 
 
-def test_verify_citations_labels_a_stale_serve_with_the_version_it_computed(
+def test_verify_citations_fails_a_citation_the_data_has_moved_past(
     tmp_path: Path,
 ) -> None:
-    """A stale serve hands back the value cached under the old version, so citing
-    that version is citing what was served."""
+    """The check serves the current value, so an answer written before the data changed
+    is caught: its number and its version are both the old ones."""
     from elbi_core.config import DataBindings
 
     sales = tmp_path / "sales.csv"
@@ -609,17 +609,59 @@ def test_verify_citations_labels_a_stale_serve_with_the_version_it_computed(
         async with Client(server) as client:
             await client.call_tool("run_total", {})  # 100, cached under `first`
             sales.write_text("amount\n200\n", encoding="utf-8")
-            # Proves the next serve is stale rather than a plain hit.
-            assert make_runner().data_version("total")[:8] != first
             result = await client.call_tool(
                 "verify_citations", {"text": f"Total was 100 (total@{first})."}
             )
-            await asyncio.sleep(0.2)  # let the background refresh finish
             return _text(result)
 
     report = asyncio.run(run())
-    assert report.startswith("# Citations: **FAITHFUL**"), report
-    assert f"- [ok] total@{first}: current" in report
+    moved = make_runner().data_version("total")[:8]
+    assert report.startswith("# Citations: **UNFAITHFUL**"), report
+    assert "- [FAIL] 100:" in report
+    assert f"- [FAIL] total@{first}: stale, now total@{moved}" in report
+
+
+@pytest.mark.parametrize("broken", ["amount\nnot-a-number\n", None])
+def test_a_failed_recompute_reaches_the_client_as_an_error(
+    tmp_path: Path, broken: str | None
+) -> None:
+    from mcp.shared.exceptions import MCPError
+
+    from elbi_core.config import DataBindings
+
+    sales = tmp_path / "sales.csv"
+    sales.write_text("amount\n731\n", encoding="utf-8")
+    registry = Registry()
+
+    @derivation(
+        inputs={"sales": Dataset("sales")}, serve=serve.table(), registry=registry
+    )
+    def total(ctx: Context) -> Artifact:
+        rows = ctx.input("sales").rows
+        return Artifact.table([{"total": sum(int(r["amount"]) for r in rows)}])
+
+    bindings = DataBindings(bindings={"sales": "sales.csv"})
+    server = build_server(
+        registry, lambda: Runner(registry, bindings=bindings, base_dir=tmp_path)
+    )
+
+    async def run() -> None:
+        async with Client(server, raise_exceptions=False) as client:
+            before = await client.call_tool("run_total", {})
+            assert "731" in _text(before)
+            if broken is None:
+                sales.unlink()
+            else:
+                sales.write_text(broken, encoding="utf-8")
+            for _ in range(2):
+                failed = await client.call_tool("run_total", {})
+                assert failed.is_error
+                assert "731" not in failed.model_dump_json()
+            with pytest.raises(MCPError) as caught:
+                await client.read_resource("elbi://derivation/total")
+            assert "731" not in str(caught.value)
+
+    asyncio.run(run())
 
 
 def test_verify_citations_reports_a_cited_derivation_it_cannot_serve() -> None:

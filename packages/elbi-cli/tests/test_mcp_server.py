@@ -1442,6 +1442,85 @@ def test_search_components_tool_returns_matches_with_provenance() -> None:
     assert matches[0]["provenance"]["computed_at"].endswith("Z")
 
 
+def test_search_components_uses_the_changed_data(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "d.csv"
+    data.write_text("n\n1\n", encoding="utf-8")
+    registry = Registry()
+
+    @derivation(inputs={"d": Dataset("d")}, serve=serve.components(), registry=registry)
+    def facts(ctx: Context) -> Artifact:
+        n = ctx.input("d").rows[0]["n"]
+        return Artifact.components(
+            [
+                {
+                    "id": "test/count",
+                    "type": "threshold_rule",
+                    "scope": {"source": "customers"},
+                    "statement": f"The customer count is {n}.",
+                    "evidence": {"n": n},
+                }
+            ]
+        )
+
+    server = build_server(
+        registry,
+        lambda: Runner(
+            registry, bindings=DataBindings(bindings={"d": "d.csv"}), base_dir=tmp_path
+        ),
+    )
+
+    async def scenario() -> None:
+        query = {"query": "customer count"}
+        text = _tool_text(await server.call_tool("search_components", query))
+        assert "The customer count is 1." in text
+        data.write_text("n\n2\n", encoding="utf-8")
+        text = _tool_text(await server.call_tool("search_components", query))
+        assert "The customer count is 2." in text
+
+    asyncio.run(scenario())
+
+
+def test_a_running_server_answers_from_the_changed_data(tmp_path: Path) -> None:
+    server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
+
+    async def scenario() -> None:
+        before = await server.call_tool("run_eff", {})
+        assert before.structured_content["row_count"] == 400
+        (tmp_path / "sound.csv").write_text("x,y\n1,5\n", encoding="utf-8")
+        after = await server.call_tool("run_eff", {})
+        assert after.structured_content["row_count"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_resource_read_is_current_after_the_data_change(tmp_path: Path) -> None:
+    server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
+
+    async def scenario() -> None:
+        [before] = await server.read_resource("elbi://derivation/eff")
+        (tmp_path / "sound.csv").write_text("x,y\n1,5\n", encoding="utf-8")
+        [after] = await server.read_resource("elbi://derivation/eff")
+        assert after.content != before.content
+
+    asyncio.run(scenario())
+
+
+def test_citation_check_uses_the_changed_data(tmp_path: Path) -> None:
+    server, _store, _registry, _bindings = _propose_certified_effect(tmp_path)
+
+    async def scenario() -> None:
+        args = {"text": "There are 400 rows.", "derivations": ["eff"]}
+        before = _tool_text(await server.call_tool("verify_citations", args))
+        assert "**FAITHFUL**" in before
+        (tmp_path / "sound.csv").write_text("x,y\n1,5\n", encoding="utf-8")
+        after = _tool_text(await server.call_tool("verify_citations", args))
+        assert "**UNFAITHFUL**" in after
+
+    asyncio.run(scenario())
+
+
 def test_search_components_tool_ignores_non_components_derivations() -> None:
     server = _server_with_components()
     out = asyncio.run(server.call_tool("search_components", {"query": "hi hello"}))

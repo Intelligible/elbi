@@ -7,7 +7,7 @@ variable values) and runs the bound derivation to produce the rows the widget dr
 
 It is deliberately pure of any web or storage concern: it takes a ``Runner`` and
 returns data. The serving layer wraps it with authorization, auditing, attestation
-lookup, and stale-while-revalidate caching; none of that belongs here.
+lookup, and caching; none of that belongs here.
 """
 
 from __future__ import annotations

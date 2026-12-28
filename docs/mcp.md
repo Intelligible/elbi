@@ -81,6 +81,13 @@ markers, footnote marks, confidence levels and the hash in a citation are not re
 numbers. Words are not read at all, so a sign carried by a verb ("fell 21.9%") is
 compared by magnitude.
 
+## How long a call can take
+
+A `run_<name>` call returns a cached answer immediately. The first call after the data or
+code changes waits for the recompute, so it takes as long as the derivation does; if that
+is longer than your client's tool timeout, see
+[Long-running analyses](./caching.md#long-running-analyses).
+
 ## The audit trail
 
 The serving layer carries an **`AuditSink`** seam, off by default so a local server stays

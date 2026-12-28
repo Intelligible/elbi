@@ -61,7 +61,20 @@ def test_expire_validation() -> None:
         CachePolicy(expire=0)
     with pytest.raises(ValueError, match="expire must be >= ttl"):
         CachePolicy(ttl=100, expire=10)
-    assert cache.auto(ttl=10, expire=100).expire == 100
+    assert cache.auto(expire=100).expire == 100
+
+
+def test_expire_beside_a_ttl_warns_at_the_caller() -> None:
+    with pytest.warns(FutureWarning, match="no effect beside `ttl`") as caught:
+        policy = cache.auto(ttl=10, expire=100)
+    assert (policy.ttl, policy.expire) == (10, 100)
+    assert caught[0].filename == __file__
+
+
+@pytest.mark.parametrize("policy", [{}, {"ttl": 10}, {"expire": 10}])
+def test_a_single_age_limit_does_not_warn(policy: dict[str, float]) -> None:
+    # Warnings are errors in this suite, so building it is the assertion.
+    assert cache.auto(**policy).max_age == (10 if policy else None)
 
 
 # --- memory store ----------------------------------------------------------
@@ -108,6 +121,29 @@ def test_local_store_dedupes_blobs(tmp_path: Path) -> None:
     store.put("dv2", _result(output_version="ov2"))
     assert len(list((root / "cas").glob("*"))) == 1
     assert len(list((root / "ac").glob("*.json"))) == 2
+
+
+def test_local_store_survives_a_second_writer_of_the_same_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Calls that compute the same result at once each store it; the second writer here
+    # finishes between the first one's write and its rename.
+    store = LocalCacheStore(tmp_path)
+    rename = Path.replace
+    interrupted: list[Path] = []
+
+    def rename_after_a_second_writer(self: Path, target: Path) -> Path:
+        if not interrupted:
+            interrupted.append(self)
+            store.put("dv1", _result())
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "replace", rename_after_a_second_writer)
+    store.put("dv1", _result())
+
+    assert interrupted
+    got = store.get("dv1")
+    assert got is not None and got.artifact.value == [{"a": 1}]
 
 
 def test_local_store_invalidate_tag(tmp_path: Path) -> None:
