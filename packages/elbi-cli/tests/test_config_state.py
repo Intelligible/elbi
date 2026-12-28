@@ -347,6 +347,7 @@ PLATFORM_ONLY = frozenset(
         "egress",
         "sandbox",
         "sandbox_image",
+        "sandbox_timeout",
         "targets",
     }
 )

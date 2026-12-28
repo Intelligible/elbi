@@ -190,3 +190,22 @@ def test_an_invalid_dependency_is_refused_before_any_job_exists(
     with pytest.raises(DerivationError, match="invalid dependency"):
         executor.run(bad, Context(inputs={}))
     assert not (tmp_path / "calls").exists()
+
+
+def test_a_job_that_runs_out_of_time_says_how_to_allow_more(tmp_path: Path) -> None:
+    script = tmp_path / "kubectl"
+    script.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  create) cat > /dev/null ;;\n"
+        '  wait) echo "error: timed out waiting for the condition" >&2; exit 1 ;;\n'
+        '  logs) echo "fitting model 3 of 9" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    executor = KubernetesExecutor(kubectl_bin=str(script), timeout=5)
+    with pytest.raises(DerivationError, match="exceeded the 5s sandbox timeout") as err:
+        executor.run(_derivation("def total(ctx): ..."), Context(inputs={}, params={}))
+    assert "sandbox_timeout" in str(err.value)
+    assert "fitting model 3 of 9" in str(err.value)

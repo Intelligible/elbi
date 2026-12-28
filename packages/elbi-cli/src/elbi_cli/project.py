@@ -25,6 +25,7 @@ from elbi_core import (
 )
 from elbi_core.cache import LocalCacheStore
 from elbi_core.config import (
+    DEFAULT_SANDBOX_TIMEOUT,
     DEV_BINDINGS_FILENAME,
     PROJECT_CONFIG_FILENAME,
     DataBindings,
@@ -58,17 +59,13 @@ STATE_DIR_ENV = "ELBI_STATE_DIR"
 #: files a chat's ``run_code`` calls write, so exploration state persists across calls.
 WORKSPACES_DIRNAME = "workspaces"
 
-#: Sandbox wall-clock budget for authoring a derivation. Generous because a derivation
-#: may fit a model (cross-validated ensembles on tens of thousands of rows), which the
-#: 30s library default cuts short; still bounded so a runaway cannot block forever.
-SANDBOX_TIMEOUT_SECONDS = 300.0
-
 
 def sandbox_executor(
     backend: str,
     image: str | None = None,
     profile: ComputeProfile | None = None,
     namespace: str | None = None,
+    timeout: float = DEFAULT_SANDBOX_TIMEOUT,
 ) -> Executor:
     """Build the sandbox executor for the configured backend.
 
@@ -77,6 +74,8 @@ def sandbox_executor(
     defaulting to the slim base). ``profile`` sizes the container, so agent-written
     candidate code is bounded by the same menu a notebook picks from rather than by a
     number written into the library.
+
+    ``timeout`` is the wall-clock seconds one run may take.
 
     ``"kubernetes"`` runs each candidate as a Job on the same runner notebook kernels
     use, which is where the plan says candidate code belongs. Anything else is refused
@@ -88,13 +87,13 @@ def sandbox_executor(
     if backend == "docker":
         limits = docker_resource_args(profile) if profile else {}
         return DockerExecutor(
-            timeout=SANDBOX_TIMEOUT_SECONDS,
+            timeout=timeout,
             image=image,
             **{k: v for k, v in limits.items() if k != "gpus"},
         )
     if backend == "kubernetes":
         return KubernetesExecutor(
-            timeout=SANDBOX_TIMEOUT_SECONDS,
+            timeout=timeout,
             image=image,
             namespace=namespace,
         )
@@ -104,7 +103,7 @@ def sandbox_executor(
             "'kubernetes' (a Job per run), 'docker' (a container per run) or "
             "'subprocess' (a hardened child of the app)."
         )
-    return SubprocessExecutor(timeout=SANDBOX_TIMEOUT_SECONDS)
+    return SubprocessExecutor(timeout=timeout)
 
 
 @dataclass(frozen=True)
@@ -223,7 +222,11 @@ def load_project(base_dir: Path, *, state_dir: Path | None = None) -> LoadedProj
             base_dir=base_dir,
             store=LocalCacheStore(cache_dir),
             executor=RoutingExecutor(
-                sandbox=sandbox_executor(config.sandbox, config.sandbox_image)
+                sandbox=sandbox_executor(
+                    config.sandbox,
+                    config.sandbox_image,
+                    timeout=config.sandbox_timeout,
+                )
             ),
         )
 

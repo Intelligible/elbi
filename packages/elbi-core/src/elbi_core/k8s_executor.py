@@ -36,7 +36,7 @@ from .container import _CORE_DEPS, _DEFAULT_IMAGE
 from .context import Context
 from .derivation import Derivation
 from .errors import DerivationError
-from .executor import _DEP_RE
+from .executor import _DEP_RE, TIMEOUT_HINT
 
 #: Where the job and its result live in the pod, mirroring the docker backend's mount.
 _IO_PATH = "/io"
@@ -162,6 +162,7 @@ class KubernetesExecutor:
             timeout=self._timeout + 30.0,
             check=False,
         )
+        timed_out = waited.returncode != 0 and "timed out" in (waited.stderr or "")
         logs = subprocess.run(  # noqa: S603
             self._kube("logs", f"job/{name}", "--tail=-1"),
             capture_output=True,
@@ -184,8 +185,13 @@ class KubernetesExecutor:
         # No sentinel: the child never got far enough to write one, so the log is the
         # only evidence and belongs in the error rather than in a cluster nobody checks.
         detail = (logs or waited.stderr or "").strip()[-2000:]
+        reason = (
+            f"exceeded the {self._timeout:g}s sandbox timeout{TIMEOUT_HINT}"
+            if timed_out
+            else "produced no result"
+        )
         raise DerivationError(
-            f"the sandbox job for {label!r} produced no result. "
+            f"the sandbox job for {label!r} {reason}. "
             f"{'Its output was: ' + detail if detail else 'It produced no output.'}"
         )
 
