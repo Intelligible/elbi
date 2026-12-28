@@ -38,9 +38,11 @@ ParamValues = Mapping[str, Any]
 _Key = tuple[str, str]
 _T = TypeVar("_T")
 
-# How much of the previous answer rides along with the current one.
+# How much of the previous answer rides along with the current one, and for how long
+# after the change.
 _PREVIOUS_ROWS = 20
 _PREVIOUS_CHARS = 2000
+_PREVIOUS_MAX_AGE = 7 * 24 * 3600.0
 
 
 def _params_key(params: ParamValues) -> str:
@@ -262,7 +264,9 @@ class Serving:
             preview=contract.preview(artifact),
             structured=contract.structured(artifact),
             served=served,
-            freshness=_freshness(contract, served, reused=status == "hit"),
+            freshness=_freshness(
+                contract, served, self._clock(), reused=status == "hit"
+            ),
         )
 
     def _contract(self, name: str) -> Serve:
@@ -304,7 +308,7 @@ async def _versions(runner: Runner, name: str, params: ParamValues) -> tuple[str
 
 
 def _freshness(
-    contract: Serve, served: Served, *, reused: bool
+    contract: Serve, served: Served, now: float, *, reused: bool
 ) -> dict[str, Any] | None:
     """What a reader needs to trust or question this answer, or None on a first one."""
     said: list[str] = []
@@ -315,7 +319,7 @@ def _freshness(
             "Its inputs and code have not changed since."
         )
     previous = served.previous
-    if previous is not None:
+    if previous is not None and now - served.computed_at < _PREVIOUS_MAX_AGE:
         changed = ", ".join(previous.inputs_changed)
         when = _iso_utc(previous.computed_at)
         before = (
@@ -331,17 +335,21 @@ def _freshness(
                 f"{changed} changed. If the difference matters to the question, tell "
                 "the user what changed."
             )
-            details = _excerpt(*before)
+            details = _excerpt(*before, contract.max_cells)
     return {"message": " ".join(said), **details} if said else None
 
 
-def _excerpt(text: str, structured: dict[str, Any] | None) -> dict[str, Any]:
+def _excerpt(
+    text: str, structured: dict[str, Any] | None, max_cells: int
+) -> dict[str, Any]:
     """The previous answer, cut to a size that does not crowd out the current one."""
     if structured is not None and "rows" in structured:
         rows, total = structured["rows"], structured["row_count"]
-        shown: dict[str, Any] = {"previous_answer": rows[:_PREVIOUS_ROWS]}
-        if total > _PREVIOUS_ROWS:
-            shown["previous_answer_note"] = f"First {_PREVIOUS_ROWS} of {total} rows."
+        width = len(rows[0]) if rows and rows[0] else 1
+        keep = min(_PREVIOUS_ROWS, max(1, max_cells // width))
+        shown: dict[str, Any] = {"previous_answer": rows[:keep]}
+        if total > keep:
+            shown["previous_answer_note"] = f"First {keep} of {total} rows."
         return shown
     if len(text) > _PREVIOUS_CHARS:
         return {

@@ -144,12 +144,10 @@ class Runner:
     def previous_answer(
         self, name: str, params: ParamValues | None = None
     ) -> PreviousAnswer | None:
-        """The answer before the current one, if the same code computed it.
+        """The answer before the one :meth:`run` last gave, if the same code made it.
 
-        None when there is no earlier answer, when it is no longer cached, or when the
-        code changed: an analysis edited to stop showing something must not have it
-        repeated here. Read from the project's store, so it survives a restart.
-        Describes the last answer computed or reused, so call it after :meth:`run`.
+        None when this derivation or one it reads from was edited since, so an analysis
+        changed to stop showing something never has it repeated.
         """
         if not isinstance(self._store, AnswerStore):
             return None
@@ -188,7 +186,7 @@ class Runner:
             return
         current = AnswerVersion(
             data_version=plan.data_version,
-            code_version=plan.code_version,
+            code_version=_chain_code(self._registry, plan.derivation),
             input_versions=dict(plan.input_versions),
             computed_at=computed_at,
         )
@@ -376,6 +374,16 @@ def _input_name(derivation: Derivation, version_key: str) -> str:
 
 def _answer_key(name: str, params: Mapping[str, Any]) -> str:
     return versioning.compose("answer", name, versioning.params_version(params))
+
+
+def _chain_code(registry: Registry, derivation: Derivation) -> str:
+    """The code version of a derivation together with every derivation it reads from."""
+    own = derivation.cache.code_version or _code_version(derivation)
+    upstream = (
+        _chain_code(registry, registry.get(source.name))
+        for _key, source in sorted(derivation.derivation_inputs().items())
+    )
+    return versioning.compose(own, *upstream)
 
 
 def _changed(handle: FileInput) -> bool:

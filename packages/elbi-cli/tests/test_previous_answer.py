@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ def _ask(
     policy: Any = None,
     args: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
+    upstream: Any = None,
 ) -> Any:
     """Ask once, from a new server over the same project, as a new session would."""
     registry = Registry()
@@ -49,8 +51,13 @@ def _ask(
         ]
         return sorted(rows, key=lambda r: -r["amount"])
 
+    inputs: dict[str, Any] = {"o": Dataset("orders")}
+    if upstream is not None:
+        inputs["clean"] = derivation(
+            inputs={"o": Dataset("orders")}, registry=registry, name="clean"
+        )(upstream)
     derivation(
-        inputs={"o": Dataset("orders")},
+        inputs=inputs,
         params=params or {},
         serve=contract or serve.table(),
         cache=policy or cache.auto(),
@@ -162,6 +169,40 @@ def test_an_edited_analysis_does_not_repeat_what_it_used_to_show(
     assert _freshness(result) is None
 
 
+def test_an_edited_upstream_analysis_is_not_repeated_either(tmp_path: Path) -> None:
+    def body(ctx: Context) -> Any:
+        return ctx.input("clean").value
+
+    _data(tmp_path, SOUTH)
+    _ask(
+        tmp_path,
+        body=body,
+        upstream=lambda ctx: [{"secret": r["amount"]} for r in ctx.input("o").rows],
+    )
+    result = _ask(
+        tmp_path,
+        body=body,
+        upstream=lambda ctx: [{"rows": len(ctx.input("o").rows)}],
+    )
+    assert "secret" not in result.model_dump_json()
+    assert _freshness(result) is None
+
+
+def test_a_change_from_over_a_week_ago_is_no_longer_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _data(tmp_path, SOUTH)
+    _ask(tmp_path)
+    _data(tmp_path, NORTH)
+    _ask(tmp_path)
+    later = time.time() + 8 * 24 * 3600
+    monkeypatch.setattr(time, "time", lambda: later)
+    fresh = _freshness(_ask(tmp_path))
+    assert fresh is not None
+    assert "have not changed" in fresh["message"]
+    assert "previous_answer" not in fresh
+
+
 def test_a_column_the_contract_hides_stays_hidden(tmp_path: Path) -> None:
     contract = serve.table(columns=["region"])
     _data(tmp_path, SOUTH)
@@ -196,6 +237,20 @@ def test_a_long_previous_answer_is_cut_and_says_so(tmp_path: Path) -> None:
     assert fresh is not None
     assert len(fresh["previous_answer"]) == 20
     assert fresh["previous_answer_note"] == "First 20 of 30 rows."
+
+
+def test_a_wide_previous_answer_is_cut_to_the_contracts_cell_budget(
+    tmp_path: Path,
+) -> None:
+    contract = serve.table(max_cells=10)
+    lines = [f"r{i},{i}\n" for i in range(30)]
+    _data(tmp_path, "region,amount\n" + "".join(lines))
+    _ask(tmp_path, contract=contract)
+    _data(tmp_path, NORTH)
+    fresh = _freshness(_ask(tmp_path, contract=contract))
+    assert fresh is not None
+    assert len(fresh["previous_answer"]) == 5
+    assert fresh["previous_answer_note"] == "First 5 of 30 rows."
 
 
 def test_each_set_of_params_has_its_own_previous_answer(tmp_path: Path) -> None:
