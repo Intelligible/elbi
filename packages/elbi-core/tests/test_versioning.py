@@ -90,8 +90,9 @@ def _recurse_b() -> int:
     return _recurse_a()
 
 
-def _load(path: Path) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(f"{path.stem}_{id(path)}", path)
+def _load(path: Path, name: str | None = None) -> ModuleType:
+    name = name or f"{path.stem}_{id(path)}"
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -331,6 +332,7 @@ def test_inputs_version_tracks_data_and_ignores_order() -> None:
 
 
 _STABILITY_MODULE = """
+import functools
 import math
 import statistics
 
@@ -359,6 +361,26 @@ def sentinel_default(ctx, missing=MARKER, among=frozenset({"p", "q", "r", "s"}))
     return missing
 
 exec("def sourceless(ctx): return (lambda: (lambda k: k in {'u', 'v', 'w'}))()('u')")
+
+tripled = functools.partial(helper, 3)
+
+class Scale:
+    def __init__(self, by):
+        self.by = by
+
+    def __call__(self, x):
+        return x * self.by
+
+doubled = Scale(2)
+
+def through_partial(ctx):
+    return tripled()
+
+def through_instance(ctx):
+    return doubled(1)
+
+def helper_default(ctx, rule=helper):
+    return rule(1)
 """
 
 
@@ -366,6 +388,7 @@ def test_code_version_is_the_same_in_every_process(tmp_path: Path) -> None:
     """A restart must not look like a code change, or nothing saved is ever reused."""
     (tmp_path / "stability_probe.py").write_text(_STABILITY_MODULE)
     names = ["many_names", "nested", "membership", "sentinel_default", "sourceless"]
+    names += ["through_partial", "through_instance", "helper_default"]
     script = (
         "import json, stability_probe as m\n"
         "from elbi_core.versioning import code_version\n"
@@ -398,8 +421,21 @@ def test_code_version_is_the_same_in_every_process(tmp_path: Path) -> None:
         "def compute(ctx):\n    return (lambda x: rule(x))(1)\n",
         "def compute(ctx):\n    class Box:\n        value = rule(1)\n"
         "    return Box.value\n",
+        "def compute(ctx, f=rule):\n    return f(1)\n",
+        "import functools\nbound = functools.partial(rule, 1)\n"
+        "def compute(ctx):\n    return bound()\n",
+        "class Rule:\n    def __call__(self, x):\n        return rule(x)\n"
+        "apply = Rule()\ndef compute(ctx):\n    return apply(1)\n",
     ],
-    ids=["inner-function", "generator", "lambda", "class-body"],
+    ids=[
+        "inner-function",
+        "generator",
+        "lambda",
+        "class-body",
+        "default",
+        "partial",
+        "callable-instance",
+    ],
 )
 @pytest.mark.parametrize(
     ("before", "after"),
@@ -413,14 +449,43 @@ def test_code_version_is_the_same_in_every_process(tmp_path: Path) -> None:
     ids=["helper-body", "helper-constant"],
 )
 def test_code_version_tracks_a_helper_used_only_in_nested_code(
-    tmp_path: Path, body: str, before: str, after: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, before: str, after: str
 ) -> None:
     """Missing this edit would serve the old answer as current."""
     versions = []
     for i, helper in enumerate([before, after, before]):
         path = tmp_path / f"nested_{i}.py"
         path.write_text(helper + body)
-        versions.append(code_version(_load(path).compute))
+        # Registered under one name, as a project file is, so a class in it is found.
+        module = _load(path, "nested")
+        monkeypatch.setitem(sys.modules, "nested", module)
+        versions.append(code_version(module.compute))
+    assert versions[0] != versions[1]
+    assert versions[0] == versions[2]
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "class Scale:\n    def __init__(self, by):\n        self.by = by\n"
+        "    def __call__(self, x):\n        return x * self.by\n"
+        "scale = Scale(BY)\ndef compute(ctx):\n    return scale(1)\n",
+        "import functools\ndef times(by, x):\n    return x * by\n"
+        "scale = functools.partial(times, BY)\n"
+        "def compute(ctx):\n    return scale(1)\n",
+    ],
+    ids=["callable-instance", "partial"],
+)
+def test_code_version_tracks_what_a_callable_object_was_built_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
+    versions = []
+    for i, by in enumerate(["1", "2", "1"]):
+        path = tmp_path / f"built_{i}.py"
+        path.write_text(module.replace("BY", by))
+        loaded = _load(path, "built")
+        monkeypatch.setitem(sys.modules, "built", loaded)
+        versions.append(code_version(loaded.compute))
     assert versions[0] != versions[1]
     assert versions[0] == versions[2]
 

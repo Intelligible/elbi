@@ -19,7 +19,7 @@ import sys
 import textwrap
 import types
 from collections.abc import Callable, Iterator, Mapping
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -133,14 +133,31 @@ def _code_version(fn: Callable[..., Any], seen: set[int]) -> str:
     # a nonlocal is definition-site state the compute may mutate as it runs, which would
     # make the version shift mid-run and defeat its own caching.
     parts = [_own_fingerprint(fn), py, *_global_value_parts(global_ns)]
+    defaults = (
+        *(getattr(fn, "__defaults__", None) or ()),
+        *(getattr(fn, "__kwdefaults__", None) or {}).values(),
+    )
     for callee in _referenced_callables(fn, {**global_ns, **closure_ns}):
-        if isinstance(callee, type):
-            parts.append(_type_version(callee, seen))
-        elif _is_user_function(callee):
-            parts.append(_code_version(callee, seen))
-        else:
-            parts.append(_opaque(callee))
+        parts.append(_callee_version(callee, seen))
+    for default in defaults:
+        if callable(default):
+            parts.append(_callee_version(default, seen))
     return hash_text("\0".join(parts))
+
+
+def _callee_version(callee: Any, seen: set[int]) -> str:
+    """A referenced callable's version: its code if project code, else its name."""
+    if isinstance(callee, type):
+        return _type_version(callee, seen)
+    if _is_user_function(callee):
+        return _code_version(callee, seen)
+    if isinstance(callee, partial):
+        bound = _default_repr((callee.args, callee.keywords))
+        return f"partial({_callee_version(callee.func, seen)},{bound})"
+    if _is_user_class(type(callee)):
+        state = _stable_repr(getattr(callee, "__dict__", {}))
+        return f"{_type_version(type(callee), seen)}({state})"
+    return _opaque(callee)
 
 
 def _type_version(cls: type, seen: set[int]) -> str:
@@ -186,9 +203,8 @@ def _referenced_namespaces(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The module globals and the closure nonlocals a function references, by name.
 
-    Globals include those named only in nested code (an inner function, a lambda, a
-    comprehension), since the result depends on them just the same. They are sorted by
-    name so the version does not depend on the order they were found in.
+    Globals include those named only in nested code, sorted by name so the version does
+    not depend on the order they were found in.
 
     Returned separately because they are treated differently: global *values* are
     folded into the version, while nonlocals are not (a nonlocal may be mutated by the
@@ -404,8 +420,8 @@ def _opaque(obj: Any) -> str:
     already includes.
     """
     module = getattr(obj, "__module__", "") or ""
-    qualname = getattr(obj, "__qualname__", None) or getattr(obj, "__name__", repr(obj))
-    name = f"{module}.{qualname}"
+    qualname = getattr(obj, "__qualname__", None) or getattr(obj, "__name__", None)
+    name = f"{module}.{qualname or _ADDRESS.sub('', repr(obj))}"
     version = _distribution_version(module)
     return f"{name}@{version}" if version else name
 
