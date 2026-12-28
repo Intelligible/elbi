@@ -23,6 +23,7 @@ from elbi_core.certificate import (
     Certificate,
     CertificateIssuer,
     SigningKey,
+    certificate_from_run,
     load_issuer,
     load_or_create_key,
     verify_certificate,
@@ -377,3 +378,9 @@ def test_deepcopy_document_still_verifies() -> None:
     # Guards against accidental shared-mutable-state bugs in the envelope.
     document = _issuer().issue(_run())
     verify_certificate(copy.deepcopy(document))
+
+
+def test_a_run_with_no_verdict_cannot_be_certified() -> None:
+    run = replace(_run(), verdict="unverified")
+    with pytest.raises(CertificateError, match="no verified claim"):
+        certificate_from_run(run, issuer="tester", public_key="key")

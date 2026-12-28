@@ -21,9 +21,10 @@ from __future__ import annotations
 
 from .history import changed_dimensions, with_changes
 from .log import JsonlRunLog, RunLog
-from .run import CertifiedRun, now_iso, run_from_author
+from .run import UNVERIFIED, CertifiedRun, now_iso, run_from_author
 
 __all__ = [
+    "UNVERIFIED",
     "CertifiedRun",
     "JsonlRunLog",
     "RunLog",
