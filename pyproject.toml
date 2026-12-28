@@ -253,6 +253,8 @@ filterwarnings = [
     "error",
     "ignore:.*_ImportHookChainedLoader.*:ImportWarning",
     "ignore:the load_module\\(\\) method is deprecated.*:DeprecationWarning",
+    # The locked fastapi imports it. Remove with fastapi 0.166, which needs Python 3.11.
+    "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
 ]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
