@@ -2,13 +2,7 @@
 // restore or erase permanently. Mirrors the throwing helper style in dashboards.ts.
 
 export type TrashKind =
-  | "notebook"
-  | "folder"
-  | "dashboard"
-  | "saved_query"
-  | "metric"
-  | "feature_view"
-  | "derivation"
+  "notebook" | "folder" | "dashboard" | "saved_query" | "metric" | "feature_view" | "derivation"
 
 export interface TrashItem {
   type: TrashKind
