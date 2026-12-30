@@ -80,7 +80,7 @@
     "@biomejs/biome": "^2.6.12",
     "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
     "@playwright/test": "^1.66.1",
-    "@storybook/react-vite": "^10.6.9",
+    "@storybook/react-vite": "^11.1.0",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^8.0.0",
