@@ -28,7 +28,7 @@ from elbi_core import (
     stamp_provenance,
     validate_components,
 )
-from elbi_core.runner import PreviousAnswer
+from elbi_core.runner import PreviousAnswer, VersionedResult
 from elbi_core.versioning import hash_json, inputs_version
 
 ParamValues = Mapping[str, Any]
@@ -67,6 +67,7 @@ class Served:
     # Whether this was read back from an earlier run's stored result.
     reused: bool = False
     previous: PreviousAnswer | None = None
+    moving: tuple[str, ...] = ()
 
     @cached_property
     def output_hash(self) -> str:
@@ -149,17 +150,15 @@ class Serving:
 
         if not cache.enabled:
             runner = self._make_runner()
-            # Caching is off, so no version is computed for anything else here --
-            # except a `components` contract, which needs one to stamp provenance.
-            # Read before computing, as the cached path does, so the stamp never
-            # names a newer version than the one the artifact was computed under.
-            data_version, inputs = (
-                await _versions(runner, name, params)
-                if contract.format == "components"
-                else ("", "")
+            result = await self._compute(runner, name, params)
+            served = Served(
+                result.artifact,
+                result.data_version,
+                self._clock(),
+                inputs_version(result.input_versions),
+                None,
+                moving=result.moving,
             )
-            artifact = await self._compute(runner, name, params)
-            served = Served(artifact, data_version, self._clock(), inputs, None)
             outcome = self._present(name, contract, "uncached", served)
             return outcome, None
 
@@ -183,18 +182,21 @@ class Serving:
         max_age = self._registry.get(name).cache.max_age
         lock = self._locks.setdefault(key, _Turn())
         async with lock:
-            data_version, inputs = await _versions(runner, name, params)
+            data_version, _inputs = await _versions(runner, name, params)
             current = self._current(key, data_version, max_age)
             if current is not None:
                 return "hit", current
             stored_at = await _in_thread(lambda: runner.computed_at(data_version))
-            artifact = await self._compute(runner, name, params)
-            served = await self._served(runner, artifact, data_version, inputs)
-            served = replace(
-                served,
-                reused=stored_at is not None and stored_at == served.cached_at,
-                previous=await _in_thread(lambda: runner.previous_answer(name, params)),
-            )
+            result = await self._compute(runner, name, params)
+            served = await self._served(runner, result)
+            # An answer that was not stored is not the one `previous_answer` describes.
+            if served.cached_at is not None:
+                previous = await _in_thread(
+                    lambda: runner.previous_answer(name, params)
+                )
+                served = replace(
+                    served, reused=stored_at == served.cached_at, previous=previous
+                )
             self._last[key] = served
         return "miss", served
 
@@ -208,30 +210,35 @@ class Serving:
 
     async def _compute(
         self, runner: Runner, name: str, params: ParamValues
-    ) -> Artifact:
-        """Run the derivation off the event loop and return its artifact.
+    ) -> VersionedResult:
+        """Run the derivation off the event loop; the result names its own versions.
 
         A ``components`` artifact is validated here, once per computation, so a
         malformed item is refused on the miss that would have cached it and never
         reaches a hit or the search corpus.
         """
-        artifact = await _in_thread(lambda: runner.run(name, dict(params)))
+        result = await _in_thread(lambda: runner.run_versioned(name, dict(params)))
         if self._contract(name).format == "components":
             try:
-                validate_components(artifact.value)
+                validate_components(result.artifact.value)
             except ComponentError as exc:
                 raise ComponentError(f"derivation {name!r}: {exc}") from None
-        return artifact
+        return result
 
-    async def _served(
-        self, runner: Runner, artifact: Artifact, data_version: str, inputs: str
-    ) -> Served:
-        cached_at = await _in_thread(lambda: runner.computed_at(data_version))
+    async def _served(self, runner: Runner, result: VersionedResult) -> Served:
+        cached_at = await _in_thread(lambda: runner.computed_at(result.data_version))
         # An artifact read back from the runner's cache is as old as that entry, so a
         # restart does not extend its maximum age.
         now = self._clock()
         computed_at = now if cached_at is None else min(now, cached_at)
-        return Served(artifact, data_version, computed_at, inputs, cached_at)
+        return Served(
+            result.artifact,
+            result.data_version,
+            computed_at,
+            inputs_version(result.input_versions),
+            cached_at,
+            moving=result.moving,
+        )
 
     def _present(
         self, name: str, contract: Serve, status: str, served: Served
@@ -317,6 +324,11 @@ def _freshness(
         said.append(
             f"Saved result from {_iso_utc(served.cached_at)}. "
             "Its inputs and code have not changed since."
+        )
+    elif served.moving:
+        said.append(
+            f"{', '.join(served.moving)} kept changing while it was read. This answer "
+            "describes one moment, and asking again may give a different one."
         )
     previous = served.previous
     if previous is not None and now - served.computed_at < _PREVIOUS_MAX_AGE:

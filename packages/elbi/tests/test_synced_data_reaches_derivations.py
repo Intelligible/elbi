@@ -8,11 +8,16 @@ orchestration both keep serving the rows the app booted with.
 
 from __future__ import annotations
 
+import itertools
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+
+from elbi_core import Artifact, Context, Dataset, Registry, Runner, derivation
 
 pytest.importorskip("deltalake")
 pytest.importorskip("duckdb")
@@ -117,3 +122,24 @@ def test_api_sync_of_a_declared_source_reaches_its_derivations(
         # Materializing the stale asset settles it.
         assert _materialize_stale(http) == ["sales_count"]
         assert _status(http) == "materialized"
+
+
+def test_a_table_synced_during_every_read_is_still_answered() -> None:
+    from elbi.serve import _WarehouseBindings
+
+    registry = Registry()
+
+    @derivation(inputs={"sales": Dataset("sales")}, registry=registry)
+    def count(ctx: Context) -> Artifact:
+        return Artifact.table([{"n": len(ctx.input("sales").rows)}])
+
+    syncs = itertools.count()
+    warehouse: Any = SimpleNamespace(
+        read_any=lambda name, max_rows: (["a"], [{"a": 1}], False)
+    )
+    bindings = _WarehouseBindings(
+        warehouse=warehouse, fingerprint=lambda name: str(next(syncs))
+    )
+    result = Runner(registry, bindings=bindings).run_versioned("count")
+    assert result.artifact.value == [{"n": 1}]
+    assert result.moving == ("sales",)

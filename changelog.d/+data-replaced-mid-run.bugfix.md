@@ -1,0 +1,1 @@
+If a dataset was replaced just as a derivation started, its result could be saved as the answer for the earlier data, and returned if those data came back. The run now starts over on the new data. If a SQL or warehouse table keeps changing, the answer says so and is not saved. If a file keeps changing, the call fails, since the file may be half written.

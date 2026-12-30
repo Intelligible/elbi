@@ -101,6 +101,10 @@ def report(ctx): ...  # served; consumes the internal node
 - **Nothing changed:** the cached answer is returned immediately.
 - **The data or code changed, or the `ttl` passed:** the call waits for the recompute and
   returns the new answer. Calls that arrive meanwhile wait for the same recompute.
+- **The data change while they are being read:** the run starts over, and reads them up to
+  three times. If they are still changing, a SQL or warehouse table is answered from the
+  last read, with a note that says so, and the answer is not saved. A file may be half
+  written, so the call returns an error instead.
 - **The recompute fails:** the call returns an error. The earlier value is known to be out
   of date, so it is not served in its place, and the next call tries again. Calls that
   were waiting on the failed one get the same error.

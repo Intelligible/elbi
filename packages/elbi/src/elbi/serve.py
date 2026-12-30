@@ -269,6 +269,9 @@ class _WarehouseBindings(DataBindings):
         rows = self._rows(dataset)
         return hash_json(rows), Table(rows=rows)
 
+    def reads_are_consistent(self, dataset: str) -> bool:
+        return True  # a read opens one version of the Delta table
+
 
 def build(
     directory: str | Path, *, model: str | None = None, with_mcp: bool = True
