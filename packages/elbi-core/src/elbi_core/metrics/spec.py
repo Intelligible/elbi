@@ -38,7 +38,8 @@ FILTER_OPS = ("eq", "ne", "lt", "le", "gt", "ge", "in")
 class Measure:
     """An aggregation over a column of the source rows.
 
-    ``column`` is omitted only for ``agg="count"`` (which counts rows).
+    With ``agg="count"``, omit ``column`` to count rows or name a column to
+    count its non-null values.
     """
 
     agg: str

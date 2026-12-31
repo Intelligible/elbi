@@ -426,7 +426,7 @@ def _period_value(period_agg: str, values: list[Any]) -> float | None:
 def _value_expr(measure: Measure) -> str:
     """The SQL aggregation expression for a measure."""
     if measure.agg == "count":
-        return "count(*)"
+        return "count(*)" if measure.column is None else f"count({_qi(measure.column)})"
     if measure.agg == "count_distinct":
         return f"count(distinct {_qi(_require(measure))})"
     return f"{_AGG_FN[measure.agg]}({_qi(_require(measure))})"

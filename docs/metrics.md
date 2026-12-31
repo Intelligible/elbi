@@ -77,10 +77,16 @@ GET  /api/metrics/osi          # export the set as an OSI document
 POST /api/metrics/osi          # import an OSI document
 ```
 
-Importing a foreign OSI model maps each dataset to a source derivation and reads simple
-`AGG(column)` metric expressions; a model produced by elbi restores exactly.
-Imported documents are validated against the bundled OSI schema, so a malformed model is
-rejected rather than half-parsed.
+Import accepts released OSI `0.1.1` and the bundled Apache Ossie `0.3.0.dev0` schema
+snapshot. Export writes OSI `0.1.1` and a model produced by elbi restores exactly.
+Each imported dataset maps to a source derivation with the same name by default.
+
+Draft imports support simple aggregations over one dataset's declared logical fields,
+such as `SUM(orders.amount)` for a model-scoped metric or `SUM(amount)` for an orders
+dataset metric. The source derivation supplies the logical column values, including any
+computed fields. The imported metric does not execute Ossie field expressions, joins,
+uses of `AGG` to compose metrics, or nonportable dialects. Use an Ossie query engine
+when the calculation needs those features.
 
 Importing *converts* a document into metrics. To keep it as a governed dependency
 instead, bind it as a

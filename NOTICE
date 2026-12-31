@@ -40,6 +40,10 @@ product's own.
 metrics layer vendors its JSON Schema at
 `packages/elbi-core/src/elbi_core/spec/osi.schema.json` so an installed wheel can
 validate an OSI document without reaching the network.
+It also bundles the Apache Ossie 0.3.0.dev0 schema at
+`packages/elbi-core/src/elbi_core/spec/ossie-0.3.0.dev0.schema.json` from
+https://github.com/apache/ossie/blob/409d704ec12ab7033cb91907fe27ec0243ca7e87/core-spec/ossie-schema.json.
+The accompanying `ossie-0.3.0.dev0.NOTICE` is included in the wheel.
 
 ---
 

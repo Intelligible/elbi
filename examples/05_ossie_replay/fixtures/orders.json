@@ -1,0 +1,5 @@
+[
+  {"amount": 100, "refunded": 0},
+  {"amount": 5, "refunded": 0},
+  {"amount": 40, "refunded": 1}
+]

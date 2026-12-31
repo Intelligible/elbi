@@ -168,6 +168,32 @@ def test_osi_export_and_import_roundtrip(client: TestClient) -> None:
     assert any(m["name"] == "revenue" for m in imported.json()["imported"])
 
 
+def test_import_and_query_a_flat_ossie_metric(client: TestClient) -> None:
+    document = {
+        "version": "0.3.0.dev0",
+        "name": "sales",
+        "datasets": [
+            {
+                "name": "sales_orders",
+                "source": "sales.public.orders",
+                "fields": [{"name": "amount", "expression": {"sql": "amount"}}],
+            }
+        ],
+        "metrics": [
+            {"name": "revenue", "expression": {"sql": "SUM(sales_orders.amount)"}}
+        ],
+    }
+    imported = client.post(
+        "/api/metrics/osi",
+        json={"document": document, "source_for": {"sales_orders": "orders"}},
+    )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["imported"][0]["sourceCertified"]
+    response = client.post("/api/metrics/revenue/query", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["rows"] == [{"revenue": 60}]
+
+
 def test_osi_export_of_an_empty_catalog_explains_itself(client: TestClient) -> None:
     """OSI needs at least one dataset, so an empty catalog is a 400, not a 500."""
     response = client.get("/api/metrics/osi")

@@ -9,6 +9,7 @@ import pytest
 from elbi_core import (
     Metric,
     MetricSet,
+    SemanticModel,
     from_osi,
     is_valid_metric_set,
     resolve_metric,
@@ -580,3 +581,76 @@ def test_osi_import_rejects_unparseable_foreign_expression() -> None:
     }
     with pytest.raises(MetricError, match="not a simple aggregation"):
         from_osi(foreign)
+
+
+def _flat_ossie() -> dict[str, Any]:
+    return {
+        "version": "0.3.0.dev0",
+        "name": "sales",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "sales.public.orders",
+                "fields": [{"name": "amount", "expression": {"sql": "amount"}}],
+                "metrics": [
+                    {"name": "gross", "expression": {"sql": "SUM(amount)"}},
+                    {"name": "rows", "expression": {"sql": "COUNT(*)"}},
+                ],
+            },
+            {"name": "refunds", "source": "sales.public.refunds"},
+        ],
+        "metrics": [
+            {
+                "name": "known_amounts",
+                "expression": {"sql": 'COUNT("orders"."amount")'},
+            }
+        ],
+    }
+
+
+def test_ossie_import_resolves_local_and_model_scoped_metrics() -> None:
+    document = _flat_ossie()
+    validate_osi(document)
+    metric_set = from_osi(document, source_for={"orders": "reviewed_orders"})
+    model = SemanticModel.from_osi(document)
+    assert model.name == "sales"
+    assert model.document == document
+    assert {metric.name: metric.source for metric in metric_set.metrics} == {
+        "gross": "reviewed_orders",
+        "known_amounts": "reviewed_orders",
+        "rows": "reviewed_orders",
+    }
+
+    def load_rows(source: str) -> list[dict[str, Any]]:
+        assert source == "reviewed_orders"
+        return [{"amount": 10}, {"amount": None}, {"amount": 20}]
+
+    # COUNT(column) counts non-null values; COUNT(*) counts rows.
+    for name, expected in (("gross", 30), ("known_amounts", 2), ("rows", 3)):
+        assert resolve_metric(metric_set, name, load_rows).rows == [{name: expected}]
+    assert from_osi(to_osi(metric_set)) == metric_set
+
+
+@pytest.mark.parametrize(
+    ("sql", "error"),
+    [
+        ("SUM(amount)", "name a dataset"),
+        ("SUM(refunds.amount)", "undeclared field"),
+        ("SUM(orders.amount + refunds.amount)", "not a simple aggregation"),
+        ("SUM(DISTINCT orders.amount)", "not a simple aggregation"),
+    ],
+)
+def test_ossie_import_rejects_unmappable_model_metrics(sql: str, error: str) -> None:
+    document = _flat_ossie()
+    document["metrics"][0]["expression"] = {"sql": sql}
+    with pytest.raises(MetricError, match=error):
+        from_osi(document)
+
+
+def test_ossie_import_does_not_use_an_opaque_dialect_for_a_metric() -> None:
+    document = _flat_ossie()
+    document["metrics"][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "COUNT(amount)"}]
+    }
+    with pytest.raises(MetricError, match="portable"):
+        from_osi(document)
