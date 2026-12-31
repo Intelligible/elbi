@@ -3,7 +3,7 @@
 This changelog tracks the Open Derivation Spec (ODS) only. It is independent of the SDK and
 CLI changelog at the repository root.
 
-## 1.2 (unreleased)
+## 1.2 (elbi 0.3.0)
 
 Adds file and directory inputs.
 
