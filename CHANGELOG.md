@@ -7,6 +7,144 @@ All notable changes to `elbi` are documented here. The format is driven by
 
 <!-- towncrier release notes start -->
 
+## 0.3.0 (2026-12-31)
+
+### Features
+
+- Added `verify_pooled_effect`, which checks an effect pooled across several past
+  studies (one effect and standard error each) before it is trusted. It reports the
+  fixed- and random-effects estimates, the between-study spread, and the Hartung-Knapp
+  and prediction intervals, and it flags a pool of fewer than five studies, a result
+  one study carries, and a new study whose result conflicts with the pooled estimate
+  used as its prior. A derivation that declares `{"effect": ..., "se": ...}` as its
+  claim can now be certified.
+- Added a `verify_citations` MCP tool that checks an answer's numbers against the served
+  outputs it cites. Each number must round, at the precision it is written with, from a
+  served value (a percent may match a fraction), and each `name@hash` citation must name
+  the version the served value was computed under. If the answer ran a derivation with
+  params, pass them in `params`. Every unsupported number and stale citation is named, so a
+  misquoted or outdated figure is caught before the answer is sent.
+- Derivations can now read a file or a directory, such as a trained model, as an input:
+  declare it with `File("name")` and bind the name to a path in `elbi.dev.yaml`. The
+  input's content versions the derivation, so changing the file recomputes the result
+  and leaving it alone is a cache hit, and `elbi validate` checks that the bound path
+  exists. File inputs run in `elbi test`, `elbi mcp`, `elbi serve` and `elbi run`, from
+  the path bound on the machine running them; notebook previews skip them. Only project
+  code can declare a file input, and an agent over MCP cannot read one as a dataset
+  unless `elbi.yaml` also lists the name under `datasets:`.
+- Notebooks gained a `run("<derivation>", **params)` helper next to `data`. It returns
+  the value the project's own derivation computes, so a notebook can reuse governed
+  logic instead of copying its maths into cells.
+- Served components now carry `provenance.inputs_version`, a hash of the input data they
+  rest on, and `provenance.computed_at`, the UTC time that version was first computed,
+  so an agent can tell a current statement from an outdated one. `search_components`
+  returns them as well.
+- Set `sandbox_timeout` in `elbi.yaml` to let an agent-authored derivation run longer than 5 minutes. The MCP server reports progress while a tool call runs, so Claude Code keeps waiting for it. The error for a run that is stopped now names the setting, including when it used up its CPU time on several cores.
+- Table tiles on a dashboard can now size their columns. Each entry in a table's
+  `viz.columns` may be an object with a `label`, a `width` in pixels (or `fit` or `fill`)
+  and `wrap`, and the same widths can be set by dragging a column header's edge, which
+  saves them into the dashboard spec so a pull and a sync carry them. A cell holding a web
+  address or a `[text](url)` link now renders as a link.
+- The MCP server has a `reconcile_effect` tool: given an agent's estimate of an average
+  effect (and its interval, if any), it re-estimates the effect independently with
+  `elbi_core.verification.second_opinion` and returns the answer to report, combining the
+  two analyses at equal weight when the question asks for the effect itself, and only
+  checking when it names a method. An estimate outside every elbi model's range is
+  withheld until the agent confirms it.
+- The Monitors page can now create and edit a monitor with every setting the API takes: the aggregation (`sum`, `mean`, `min`, `max`, `count`), the key column, filters on a metric, the history window and the check interval. A keyed monitor shows the rows breaching now and the rows each incident named. The rows a monitor has announced are stored on its open incident, so a row that breaks during a restart is no longer missed.
+- When an input has changed since a derivation's last answer, its tool result now includes the previous answer and names the input that changed. A reused result says when it was computed and that its inputs and code are unchanged. The previous answer is left out when the analysis, or one it reads from, was edited, and a week after the change.
+- When the data behind a verified derivation change, its saved checks run again on the new output. The agent is told which checks failed, that they all passed, or that they passed with the opposite effect. Data contracts are now saved with the derivation, so this also works after a restart.
+- `elbi validate` now checks that `elbi.yaml` and `elbi.dev.yaml` agree when
+  `elbi.dev.yaml` is present. A declared dataset with no binding, a binding for an
+  undeclared dataset, and a file binding that does not point at an existing file each fail
+  validation; before, they surfaced only when a derivation read the dataset, or not at
+  all. A project that binds a dataset without listing it under `datasets:` now fails
+  locally where it got at most a warning, and listing the dataset fixes it. Projects
+  without `elbi.dev.yaml`, such as in CI, skip the check.
+- `elbi_core.verification.second_opinion` gives an independent estimate of an average
+  effect (ATE, ATT or ATC) from the rows: g-computation under three outcome models with
+  bootstrap standard errors, plus a cross-fitted doubly robust estimate for a two-valued
+  treatment. `combine_interval` and `combine_point` combine it with an agent's own interval
+  or point estimate, equally weighted, so a disagreement between the two analyses shows up
+  in the answer instead of being resolved by whichever ran last. Requires the `ml` extra.
+- `verify_extrapolation` now checks categorical features: a text query value must match
+  a level the data contain exactly, and the numeric features are then checked on the
+  rows at that level, so a value common overall but unseen at that level is unsound. A
+  new `ranges` argument takes each feature's true training range or levels, for when the
+  rows are only a sample; it applies at every level, and the check for an unseen
+  combination still uses the rows. A malformed `ranges` entry or query value, or fewer
+  than 30 rows at the queried levels, returns inconclusive with a note saying why.
+
+### Bug Fixes
+
+- `verify_analysis`, `verify_regression`, `verify_logistic` and `verify_correlation` now
+  hold text controls fixed and test text columns as confounders. Before, a text column
+  was ignored and a confounded effect could pass as sound. ([#210](https://github.com/Intelligible/elbi/issues/210))
+- A `.elbi/lifecycle.yaml` or a stored agent-authored derivation under `.elbi/authored/`
+  that cannot be read, is not UTF-8, or is not valid YAML is now reported as a
+  configuration error. Commands that load the project, such as `elbi validate` and
+  `elbi test`, print an error line for these files, where before they printed a traceback.
+- A derivation proposed over MCP with no claim or contract was given a signed certificate with
+  the verdict `unverified`. Certificates are now issued only where something was verified, and
+  existing ones of this kind are no longer served.
+- A derivation's code version no longer changes when the server restarts. For many
+  derivations it depended on memory addresses or on Python's per-process hash order, so a
+  saved result was recomputed instead of reused. Editing a helper that is called only from
+  an inner function, lambda, or comprehension now changes the version too; before, the
+  earlier result kept being served. Every derivation defined in a project file recomputes
+  once after upgrading, unless it pins `code_version`.
+- After the data behind a verified derivation changed, its recomputed result was still served
+  with the verdict and signed certificate earned on the old data. A verification is now served
+  only with the output it was earned on; otherwise the result is marked as not verified.
+- An `elbi.yaml` or `elbi.dev.yaml` that cannot be read, such as a directory in its
+  place or a file that is not UTF-8, is now reported as a configuration error. Commands
+  that already reported invalid YAML, such as `elbi validate` and `elbi test`, now print
+  the same kind of error line for these files, where before they printed a traceback.
+- Fixed an agent calling a derivation over MCP, through `elbi mcp` or `elbi serve`,
+  getting only a generic failure when the derivation refused the call. The refusal's own
+  message now reaches the agent, and any other failure still carries no detail.
+- Fixed calls sometimes failing when several for the same derivation arrived at once and
+  a step it reads from had to be recomputed. Those calls now wait for one run of that step
+  and share its result.
+- If a dataset was replaced just as a derivation started, its result could be saved as the answer for the earlier data, and returned if those data came back. The run now starts over on the new data. If a SQL or warehouse table keeps changing, the answer says so and is not saved. If a file keeps changing, the call fails, since the file may be half written.
+- The MCP server's instructions now start with looking for a saved analysis and saving new
+  ones, followed by the project's `ai_context`. Claude Code passes on only about the first
+  4,000 characters, so `ai_context` came after the cut and never reached the model.
+- The browser app showed an agent's saved output as if it were current, even after the data had changed. The derivation page and its HTML export now check, show today's output first when it differs, and say so when they could not check.
+- The first call after a derivation's data or code changed returned the earlier result and
+  refreshed in the background, so an agent could report an old number as today's. A call now
+  waits for the recompute, and returns an error if it fails, instead of serving the earlier
+  result. The first call after a change to a slow derivation therefore takes longer; a client
+  that times out can call again and pick up the same run.
+- When an extension withheld a derivation's saved output, the app recomputed the output and showed it. It is now left out of the page and its HTML export.
+
+### Documentation
+
+- The README opens with what happened when data were corrected between two agent sessions: an
+  agent with notes repeated the old answer, and an agent with elbi said the answer had changed. A
+  script checks elbi's part of that for anyone who runs it: `uv run examples/03_stale_skill/demo.py`.
+  A new page, "What we have tested, and what we haven't", says what the evidence does and does
+  not show.
+- The Serving over MCP page now lists the tools `elbi mcp` registers for analysis,
+  alongside the per-derivation tools: investigating a dataset, the `verify_*` checks,
+  running code and training models, and recording and finding derivations.
+- The install command now names a Python version, because `uv` could pick an interpreter too
+  new for some dependencies and fail. The README also covers the much smaller `elbi-cli`
+  install for projects that only need the MCP server.
+
+### Deprecations and Removals
+
+- Passing both `ttl` and `expire` to `cache.auto` is deprecated and raises a `FutureWarning`:
+  a value past its `ttl` is recomputed before it is served, so `expire` is never reached.
+  `expire` on its own is still a hard ceiling on a value's age, and is now enforced when the
+  inputs have not changed, as documented. A server restart no longer extends either one.
+
+### Miscellaneous
+
+- Added `benchmark/agent_adoption`, an experiment on whether agents save and reuse work in elbi
+  without being asked, with its method, every trial and its limits.
+
+
 ## 0.2.0 (2026-10-14)
 
 ### Features

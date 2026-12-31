@@ -1,1 +1,0 @@
-When an input has changed since a derivation's last answer, its tool result now includes the previous answer and names the input that changed. A reused result says when it was computed and that its inputs and code are unchanged. The previous answer is left out when the analysis, or one it reads from, was edited, and a week after the change.
