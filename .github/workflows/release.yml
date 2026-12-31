@@ -127,9 +127,11 @@ jobs:
           assert not missing, 'the release is missing: ' + ', '.join(missing)
           print('all four packages built')
           "
+      # The Python the README installs with. The runner's own can be newer than some
+      # dependencies have wheels for.
       - name: Install and smoke-test the app
         run: |
-          uv venv
+          uv venv --python 3.12
           uv pip install --find-links wheelhouse elbi
           .venv/bin/elbi --version
           .venv/bin/elbi-app --help > /dev/null
@@ -143,7 +145,7 @@ jobs:
       # elbi-core without the app package.
       - name: Install and smoke-test the CLI on its own
         run: |
-          uv venv .venv-cli
+          uv venv --python 3.12 .venv-cli
           uv pip install --python .venv-cli --find-links wheelhouse elbi-cli
           .venv-cli/bin/elbi --version
       # The README asks readers and their agents to run this demo against the published
@@ -172,7 +174,7 @@ jobs:
           )
           print(sdist, 'contains the web UI')
           "
-          uv venv .venv-sdist
+          uv venv --python 3.12 .venv-sdist
           uv pip install --python .venv-sdist dist/elbi-core/*.tar.gz
           .venv-sdist/bin/python -c "import elbi_core; print('sdist install OK')"
 
