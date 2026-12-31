@@ -146,6 +146,18 @@ jobs:
           uv venv .venv-cli
           uv pip install --python .venv-cli --find-links wheelhouse elbi-cli
           .venv-cli/bin/elbi --version
+      # The README asks readers and their agents to run this demo against the published
+      # package, so it has to pass on the built wheels before anything is uploaded. It
+      # fails if a saved result is not reused, or if an answer is older than the data.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: source
+          sparse-checkout: examples/03_stale_skill
+      - name: Run the README demo on the built packages
+        run: |
+          .venv-cli/bin/python source/examples/03_stale_skill/demo.py
+          .venv/bin/python source/examples/03_stale_skill/demo.py
       # Wheels and sdists omit files for different reasons, so a wheel carrying the
       # web UI is no evidence the sdist does. Check the archive, then build one for
       # real to prove an sdist install works at all.
