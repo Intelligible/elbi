@@ -50,6 +50,8 @@ dependencies = [
     # no system libraries (unlike weasyprint), and certificate export is an app
     # presentation surface, so it ships with the app rather than the lean core SDK.
     "fpdf2>=2.8",
+    # Pillow 13 includes security fixes and requires Python 3.11 or newer.
+    "pillow>=13; python_version >= '3.11'",
     # Render a derivation's markdown output for the HTML export. Already installed
     # through rich; declared because the export imports it directly.
     "markdown-it-py>=3.0",

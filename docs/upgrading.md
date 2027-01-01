@@ -98,6 +98,13 @@ migrated by the app; upgrade it the way that server's operator does.
 Nothing else moves. Your warehouse tables, your derivations and their cached results,
 and your project files are untouched by an upgrade; they live outside the package.
 
+### Models trained with AutoGluon 1.5.0
+
+AutoGluon requires the version used to train a model to match the version used to
+serve it. If you serve models trained with AutoGluon 1.5.0, retrain them in an
+environment with AutoGluon 1.6.4, verify their predictions, and promote the
+replacement versions before switching prediction traffic to the upgraded deployment.
+
 ### Dashboards saved before 0.2.0
 
 0.2.0 reads dashboards as Dashboard Spec 2.0 and converts one saved by 0.1.0 when it
