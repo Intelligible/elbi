@@ -1,10 +1,10 @@
-"""The four packages release together, so their eight version strings must agree.
+"""The four packages and MCP Registry listing carry the same release version.
 
 Each package carries its version twice: ``version =`` in its ``pyproject.toml``, which
 is what the wheel is stamped with and what PyPI indexes, and ``__version__`` in its
 ``__init__.py``, which is what ``elbi --version``, the update check's User-Agent and
-``/api/version`` report. RELEASING.md lists all eight, but nothing else holds them
-together.
+``/api/version`` report. The MCP Registry manifest records the version of the server
+and the PyPI package it launches.
 
 Each package also pins its siblings with a ``>=`` floor, and those move with the
 release: the packages are tested only against each other at the same version.
@@ -15,6 +15,7 @@ Read as text rather than imported or parsed: CI still runs Python 3.10, which ha
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -51,6 +52,10 @@ def _sibling_floors() -> dict[tuple[str, str], str]:
 
 def test_every_version_string_agrees() -> None:
     versions = _versions()
+    manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    versions["server.json/server"] = manifest["version"]
+    for package in manifest["packages"]:
+        versions[f"server.json/{package['identifier']}"] = package["version"]
     assert len(set(versions.values())) == 1, versions
 
 

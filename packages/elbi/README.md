@@ -1,5 +1,7 @@
 # elbi
 
+<!-- mcp-name: io.github.intelligible/elbi -->
+
 **Your AI should remember what it learns from data, and notice when the data change.**
 
 elbi saves your agent's analyses, reruns them when the data change, and tells the agent what the answer was before.
