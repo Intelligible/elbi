@@ -9,8 +9,7 @@ together.
 Each package also pins its siblings with a ``>=`` floor, and those move with the
 release: the packages are tested only against each other at the same version.
 
-Read as text rather than imported or parsed: CI still runs Python 3.10, which has no
-``tomllib``, and importing ``elbi`` loads FastAPI to compare a string.
+Read the package files directly to avoid importing the app and its dependencies.
 """
 
 from __future__ import annotations

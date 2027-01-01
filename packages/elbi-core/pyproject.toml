@@ -55,7 +55,8 @@ dependencies = [
 
 [project.optional-dependencies]
 # Read columnar data formats in the local runner.
-data = ["pyarrow>=16.0"]
+# PyArrow 26.0.1 includes security fixes and requires Python 3.11 or newer.
+data = ["pyarrow>=26.0.1"]
 # Mint prefix-scoped, short-lived S3 credentials for a sandbox (`sandbox.credentials`),
 # so a kernel reads the warehouse itself instead of every byte crossing the app. Only
 # the AWS path calls an SDK; the GCS and Azure scoping is pure and needs nothing.
@@ -72,18 +73,17 @@ azure = ["azure-storage-blob>=12.26", "azure-identity>=1.25"]
 certificate = ["cryptography>=42"]
 # Push profiling, contract checking, and the oracle's data reduction down to a compute
 # engine, for data larger than memory. Optional; the core runs on list[dict] rows.
-# pyarrow is the zero-copy interchange between the row path and an engine. Its floor
-# is deliberately low (a floor, not a pin): AutoGluon caps pyarrow below its latest,
-# and the extras must co-install; standalone installs still resolve current pyarrow.
-duckdb = ["duckdb>=1.4", "pyarrow>=16.0"]
-polars = ["polars>=1.40", "pyarrow>=16.0"]
-engines = ["duckdb>=1.4", "polars>=1.40", "pyarrow>=16.0"]
+# Both engines use Arrow to interchange data with the row-based runner.
+duckdb = ["duckdb>=1.4", "elbi-core[data]"]
+polars = ["polars>=1.40", "elbi-core[data]"]
+engines = ["elbi-core[duckdb,polars]"]
 # Train, register, and serve predictive models (`elbi.ml`). Full MLflow (not
 # skinny) because the local registry needs the SQLAlchemy-backed store and the pyfunc
 # loader; FLAML's automl extra brings the standard tabular learners (LightGBM,
 # XGBoost, scikit-learn). pandas/scikit-learn floors are for our direct imports;
 # mlflow itself caps both (pandas<3, scikit-learn<2).
 ml = [
+    "elbi-core[data]",
     "mlflow>=3.14",
     "flaml[automl]>=2.6",
     "pandas>=2.2",
@@ -109,15 +109,10 @@ ml = [
 # AutoGluon skips models whose optional dependencies are absent.
 autogluon = [
     "elbi-core[ml]",
-    # Held at exactly 1.5.0 rather than given a range, for two reasons that between them
-    # leave one usable version. 1.6 moved the xgboost extra from `xgboost` to
-    # `xgboost-cpu`, which publishes manylinux and Windows wheels only: on macOS that
-    # falls back to an sdist needing cmake and a C++ build, which fails on a developer
-    # machine and on the macOS CI job. And AutoGluon publishes a dated nightly to PyPI
-    # most days, so a range stopping below 1.6 resolves to one of those instead -- a beta
-    # is not what holding a version back was asking for. Lift both when xgboost-cpu ships
-    # a macOS wheel.
-    "autogluon.tabular[lightgbm,catboost,xgboost]==1.5.0",
+    # 1.6.4 allows patched Arrow releases. Match its XGBoost range with the same
+    # distribution FLAML installs so both engines share one xgboost module.
+    "autogluon.tabular[lightgbm,catboost]==1.6.4",
+    "xgboost>=2.1.1,<3.4",
 ]
 # The TabICL tabular foundation model (engine="tabicl"): a pretrained transformer that
 # predicts in a single forward pass, best on small-to-mid data. Pulls PyTorch; the

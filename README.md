@@ -177,12 +177,12 @@ Data come from local files (CSV, JSON, Parquet) or a SQL database ([Data sources
 uv tool install --python 3.12 elbi
 ```
 
-elbi runs on Python 3.10 to 3.13. `--python 3.12` keeps `uv` from picking a newer
-interpreter that some of elbi's dependencies have no builds for yet.
+The full app runs on Python 3.11 to 3.13. `--python 3.12` keeps `uv` from picking a
+newer interpreter that some of elbi's dependencies have no builds for yet.
 
 The full install is about 2 GB, most of it for the browser app and model training. If you
 only connect your own agent over MCP, `elbi-cli` gives you the same `elbi init` and
-`elbi mcp` commands in about 250 MB:
+`elbi mcp` commands in about 250 MB. The standalone CLI still runs on Python 3.10:
 
 ```bash
 uv tool install --python 3.12 elbi-cli

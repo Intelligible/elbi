@@ -64,6 +64,12 @@ If you installed `elbi-cli` on its own (the MCP-only install, without the chat
 app), substitute that name throughout. `elbi update` already does; it upgrades whichever
 distribution is actually present.
 
+### Python version for the app and Arrow-backed extras
+
+Install the full app with Python 3.11 or newer. The Arrow-backed SDK extras, including
+Parquet I/O and model training, also require Python 3.11 or newer for the patched PyArrow
+release. The standalone MCP CLI and base SDK remain available on Python 3.10.
+
 ## Containers
 
 Pin `APP_VERSION` to a release tag for anything you intend to keep, because `latest`
@@ -97,6 +103,13 @@ migrated by the app; upgrade it the way that server's operator does.
 
 Nothing else moves. Your warehouse tables, your derivations and their cached results,
 and your project files are untouched by an upgrade; they live outside the package.
+
+### Models trained with AutoGluon 1.5.0
+
+AutoGluon requires the version used to train a model to match the version used to
+serve it. If you serve models trained with AutoGluon 1.5.0, retrain them in an
+environment with AutoGluon 1.6.4, verify their predictions, and promote the
+replacement versions before switching prediction traffic to the upgraded deployment.
 
 ### Dashboards saved before 0.2.0
 
