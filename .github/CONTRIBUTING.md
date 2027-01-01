@@ -33,8 +33,9 @@ uv run mypy                    # static types (strict)
 uv run pytest                  # the full test suite
 ```
 
-All four must pass before a PR is merged; CI runs them across Python 3.10–3.13 on
-Linux and macOS.
+All four must pass before a PR is merged. The full workspace test matrix covers Python
+3.11–3.13 on Linux and macOS. The release workflow also smoke-tests the standalone CLI
+on Python 3.10.
 
 Changes under `packages/elbi/web` are also gated, and `just check` does not
 reach them. From that directory:

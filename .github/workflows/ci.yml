@@ -186,18 +186,15 @@ jobs:
         run: uv run ruff format --check .
       - name: Mypy
         run: uv run mypy
-      # Shipped source, which has to run on every version the packages claim, and the
-      # tests, which the matrix runs on the oldest of them. `-t=3.10-` fails if anything
-      # needs more. Tests were outside this once, and `from datetime import UTC` reached
-      # a test module and failed on 3.10 in the matrix rather than here.
+      # Check standalone source against its Python 3.10 floor. The full app and
+      # workspace tests require Python 3.11 for the Arrow-backed stack.
       - name: Vermin (min Python version)
-        run: >
-          uv run vermin -t=3.10- --violations --no-tips
-          packages/elbi-core/src packages/elbi-core/tests
-          packages/elbi-cli/src packages/elbi-cli/tests
-          packages/elbi-agent/src packages/elbi-agent/tests
-          packages/elbi/src packages/elbi/tests
-          tests
+        run: |
+          uv run vermin -t=3.10- --violations --no-tips \
+            packages/elbi-core/src packages/elbi-cli/src packages/elbi-agent/src
+          uv run vermin -t=3.11- --violations --no-tips packages/elbi/src \
+            packages/elbi-core/tests packages/elbi-cli/tests packages/elbi-agent/tests \
+            packages/elbi/tests tests
 
   test:
     needs: changes
@@ -222,22 +219,10 @@ jobs:
         # is actually supported instead of carrying a leg no one can read. Restoring
         # it means fixing that cwd lifetime first.
         os: [ubuntu-latest, macos-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
-        # A pull request brackets the supported range instead of enumerating it: the floor
-        # and the newest, on Linux only. This repository was spending like a twenty-person
-        # team on four committers -- 37,341 Actions minutes and $372 in seventeen days, 85%
-        # of the organisation's entire bill -- and it went on running 3,198 tests four times
-        # per commit plus a macOS leg billed at 10x. A break specific to 3.11 or 3.12, or to
-        # macOS, now reaches main and is caught there by the full grid before anything ships.
-        #
-        # macOS bills at 10x, which made the four macOS legs on every pull request
-        # about two thirds of this repository's entire Actions spend (measured:
-        # 18,280 of 27,754 billable minutes in a day). A pull request now gets one
-        # macOS leg on the newest Python -- enough to catch the platform-specific
-        # breakage this matrix exists for, which is how the missing libomp and the
-        # 3.13 connection leaks both surfaced -- and every merge to main still runs
-        # the full grid before anything ships. Linux is 1x, so it stays complete.
-        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest","python-version":"3.10"},{"os":"macos-latest","python-version":"3.11"},{"os":"macos-latest","python-version":"3.12"},{"os":"macos-latest","python-version":"3.13"},{"os":"ubuntu-latest","python-version":"3.11"},{"os":"ubuntu-latest","python-version":"3.12"}]') || fromJSON('[]') }}
+        python-version: ["3.11", "3.12", "3.13"]
+        # Pull requests test the oldest and newest workspace Python on Linux.
+        # Main still runs the full matrix on Linux and macOS.
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest","python-version":"3.11"},{"os":"macos-latest","python-version":"3.12"},{"os":"macos-latest","python-version":"3.13"},{"os":"ubuntu-latest","python-version":"3.12"}]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

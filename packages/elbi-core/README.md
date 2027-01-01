@@ -10,7 +10,9 @@ pip install "elbi-core[cli]"   # and the `elbi` command line
 pip install "elbi-core[data]"  # and columnar formats (parquet)
 ```
 
-For the chat app and web UI as well, install `elbi` instead.
+The base SDK and CLI support Python 3.10. The full `elbi` app and the Arrow-backed
+`data`, `duckdb`, `polars`, `engines`, `ml`, `autogluon`, and `tabicl` extras
+require Python 3.11 or newer.
 
 ```python
 from elbi import Artifact, Context, Dataset, derivation, serve

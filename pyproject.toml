@@ -5,7 +5,7 @@
 name = "elbi-workspace"
 version = "0"
 description = "Development workspace for the elbi framework (not published)."
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     # Pull every core-SDK feature set so a plain `uv sync` gives a complete dev env with
     # nothing to hand-install: both compute engines (DuckDB + Polars, via `engines`), the
@@ -54,10 +54,8 @@ dev = [
     "httpx2>=2.10.0",
     "mypy>=2.3.0",
     "ruff>=0.16.2",
-    # Checks that no stdlib member newer than `requires-python` is used. Ruff's
-    # py310 target governs syntax, and mypy runs at 3.12 where a 3.11 member
-    # resolves, so nothing else here can see `from datetime import UTC` in a
-    # package that supports 3.10.
+    # Checks stdlib APIs against the standalone Python 3.10 and workspace
+    # Python 3.11 floors. Ruff checks syntax and mypy uses Python 3.12 typeshed.
     "vermin>=1.8.0",
     "cosmic-ray>=8.7.0",
     "towncrier>=25.8",
@@ -84,10 +82,8 @@ dev = [
 
 [tool.mypy]
 # Match the pinned runtime (.python-version = 3.12), so newer dependency stubs (e.g.
-# numpy 2.5, whose stubs use 3.12-only `type` syntax) parse. Lower-version syntax
-# compatibility is enforced by ruff's py310 target; which stdlib *members* exist at
-# 3.10 is vermin's job, because at 3.12 typeshed resolves the 3.11 ones and this
-# check cannot see them.
+# numpy 2.5, whose stubs use 3.12-only `type` syntax) parse. Ruff checks syntax,
+# while vermin checks stdlib APIs against the standalone and app Python floors.
 python_version = "3.12"
 strict = true
 # warn_redundant_casts / warn_unused_ignores / disallow_untyped_defs are all

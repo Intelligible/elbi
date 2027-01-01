@@ -56,10 +56,7 @@ dependencies = [
 [project.optional-dependencies]
 # Read columnar data formats in the local runner.
 # PyArrow 26.0.1 includes security fixes and requires Python 3.11 or newer.
-data = [
-    "pyarrow>=23.0.1; python_version < '3.11'",
-    "pyarrow>=26.0.1; python_version >= '3.11'",
-]
+data = ["pyarrow>=26.0.1"]
 # Mint prefix-scoped, short-lived S3 credentials for a sandbox (`sandbox.credentials`),
 # so a kernel reads the warehouse itself instead of every byte crossing the app. Only
 # the AWS path calls an SDK; the GCS and Azure scoping is pure and needs nothing.

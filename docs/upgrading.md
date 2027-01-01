@@ -64,6 +64,12 @@ If you installed `elbi-cli` on its own (the MCP-only install, without the chat
 app), substitute that name throughout. `elbi update` already does; it upgrades whichever
 distribution is actually present.
 
+### Python version for the app and Arrow-backed extras
+
+Install the full app with Python 3.11 or newer. The Arrow-backed SDK extras, including
+Parquet I/O and model training, also require Python 3.11 or newer for the patched PyArrow
+release. The standalone MCP CLI and base SDK remain available on Python 3.10.
+
 ## Containers
 
 Pin `APP_VERSION` to a release tag for anything you intend to keep, because `latest`

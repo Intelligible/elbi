@@ -43,13 +43,19 @@ repos:
         types_or: [python, pyi]
         pass_filenames: false
         require_serial: true
-      # Whole shipped source rather than the staged files: a member too new for the
-      # floor fails wherever it is imported, not only where it was edited.
+      # Check all standalone source, including modules outside the staged files.
       - id: vermin
-        name: vermin (min Python version)
+        name: vermin (standalone Python 3.10)
         entry: uv run vermin -t=3.10- --violations --no-tips
           packages/elbi-core/src packages/elbi-cli/src
-          packages/elbi-agent/src packages/elbi/src
+          packages/elbi-agent/src
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false
+        require_serial: true
+      - id: vermin-app
+        name: vermin (app Python 3.11)
+        entry: uv run vermin -t=3.11- --violations --no-tips packages/elbi/src
         language: system
         types_or: [python, pyi]
         pass_filenames: false

@@ -7,7 +7,7 @@ name = "elbi"
 version = "0.3.0"
 description = "The FastAPI chat app and web surface over the elbi verifying runtime."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Intelligible, Inc.", email = "open-source@intelligible.ai" }]
@@ -17,7 +17,6 @@ classifiers = [
     "Framework :: FastAPI",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -51,7 +50,7 @@ dependencies = [
     # presentation surface, so it ships with the app rather than the lean core SDK.
     "fpdf2>=2.8",
     # Pillow 13 includes security fixes and requires Python 3.11 or newer.
-    "pillow>=13; python_version >= '3.11'",
+    "pillow>=13",
     # Render a derivation's markdown output for the HTML export. Already installed
     # through rich; declared because the export imports it directly.
     "markdown-it-py>=3.0",
