@@ -1,0 +1,17 @@
+{
+  "version": "0.3.0.dev0",
+  "name": "sales",
+  "datasets": [
+    {
+      "name": "orders",
+      "source": "orders",
+      "fields": [
+        {"name": "amount", "expression": {"sql": "amount"}, "datatype": "Integer"},
+        {"name": "refunded", "expression": {"sql": "refunded"}, "datatype": "Integer"}
+      ]
+    }
+  ],
+  "metrics": [
+    {"name": "revenue", "expression": {"sql": "SUM(orders.amount)"}}
+  ]
+}

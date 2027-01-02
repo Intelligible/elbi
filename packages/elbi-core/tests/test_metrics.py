@@ -9,6 +9,7 @@ import pytest
 from elbi_core import (
     Metric,
     MetricSet,
+    SemanticModel,
     from_osi,
     is_valid_metric_set,
     resolve_metric,
@@ -580,3 +581,184 @@ def test_osi_import_rejects_unparseable_foreign_expression() -> None:
     }
     with pytest.raises(MetricError, match="not a simple aggregation"):
         from_osi(foreign)
+
+
+def _flat_ossie() -> dict[str, Any]:
+    return {
+        "version": "0.3.0.dev0",
+        "name": "sales",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "sales.public.orders",
+                "fields": [{"name": "amount", "expression": {"sql": "amount"}}],
+                "metrics": [
+                    {"name": "gross", "expression": {"sql": "SUM(AMOUNT)"}},
+                    {"name": "rows", "expression": {"sql": "COUNT(*)"}},
+                ],
+            },
+            {"name": "refunds", "source": "sales.public.refunds"},
+        ],
+        "metrics": [
+            {
+                "name": "known_amounts",
+                "expression": {"sql": 'COUNT("orders"."amount")'},
+            },
+            {
+                "name": "max_amount",
+                "expression": {"sql": "MAX(ORDERS.Amount)"},
+            },
+        ],
+    }
+
+
+def test_ossie_import_resolves_local_and_model_scoped_metrics() -> None:
+    document = _flat_ossie()
+    validate_osi(document)
+    metric_set = from_osi(document, source_for={"orders": "reviewed_orders"})
+    model = SemanticModel.from_osi(document)
+    assert model.name == "sales"
+    assert model.document == document
+    assert {metric.name: metric.source for metric in metric_set.metrics} == {
+        "gross": "reviewed_orders",
+        "known_amounts": "reviewed_orders",
+        "max_amount": "reviewed_orders",
+        "rows": "reviewed_orders",
+    }
+
+    def load_rows(source: str) -> list[dict[str, Any]]:
+        assert source == "reviewed_orders"
+        return [{"amount": 10}, {"amount": None}, {"amount": 20}]
+
+    # COUNT(column) counts non-null values; COUNT(*) counts rows.
+    for name, expected in (
+        ("gross", 30),
+        ("known_amounts", 2),
+        ("max_amount", 20),
+        ("rows", 3),
+    ):
+        assert resolve_metric(metric_set, name, load_rows).rows == [{name: expected}]
+    exported = to_osi(metric_set)
+    sql_by_name = {
+        metric["name"]: metric["expression"]["dialects"][0]["expression"]
+        for metric in exported["semantic_model"][0]["metrics"]
+    }
+    assert sql_by_name["known_amounts"] == 'COUNT("amount")'
+    assert sql_by_name["rows"] == "COUNT(*)"
+    assert from_osi(exported) == metric_set
+
+
+def test_legacy_count_with_column_keeps_counting_rows() -> None:
+    original = MetricSet.from_manifest(
+        {
+            "specVersion": "1.0",
+            "kind": "MetricSet",
+            "metrics": [
+                {
+                    "name": "orders_count",
+                    "type": "simple",
+                    "source": "orders",
+                    "measure": {"agg": "count", "column": "amount"},
+                }
+            ],
+        }
+    )
+    rows = [{"amount": 10}, {"amount": None}]
+    assert resolve_metric(original, "orders_count", lambda _: rows).rows == [
+        {"orders_count": 2}
+    ]
+    exported = to_osi(original)
+    expression = exported["semantic_model"][0]["metrics"][0]["expression"]
+    assert expression["dialects"][0]["expression"] == "COUNT(*)"
+    assert from_osi(exported) == original
+
+
+def test_ossie_quoted_field_rejects_case_collisions_in_source_rows() -> None:
+    metrics = from_osi(_flat_ossie())
+    rows = [{"AMOUNT": 30, "amount": None}]
+    with pytest.raises(MetricError, match="ambiguous source column 'amount'"):
+        resolve_metric(metrics, "known_amounts", lambda _: rows)
+
+
+def test_ossie_import_uses_temporal_datatype_and_respects_explicit_opt_out() -> None:
+    document = _flat_ossie()
+    document["datasets"][0]["fields"].extend(
+        [
+            {
+                "name": "audit_time",
+                "expression": {"sql": "audit_time"},
+                "datatype": "DateTime",
+                "dimension": {"is_time": False},
+            },
+            {
+                "name": "ordered_at",
+                "expression": {"sql": "ordered_at"},
+                "datatype": "DateTime",
+            },
+            {
+                "name": "shipped_on",
+                "expression": {"sql": "shipped_on"},
+                "datatype": "Date",
+            },
+        ]
+    )
+    metrics = from_osi(document)
+    gross = metrics.metric("gross")
+    assert gross is not None
+    assert gross.time_dimension == TimeDimension(column="ordered_at")
+    assert gross.dimensions == ("amount", "audit_time", "shipped_on")
+    rows = [
+        {"amount": 6, "ordered_at": "2026-01-01T12:00:00"},
+        {"amount": 7, "ordered_at": "2026-01-01T17:00:00"},
+    ]
+    result = resolve_metric(
+        metrics, "gross", lambda _: rows, group_by=["ordered_at"], grain="day"
+    )
+    assert [row["gross"] for row in result.rows] == [13]
+
+
+@pytest.mark.parametrize(
+    ("sql", "error"),
+    [
+        ("SUM(amount)", "qualify fields as dataset.field"),
+        ("COUNT(*)", "use COUNT\\(\\*\\) in a dataset-scoped metric"),
+        ("SUM(missing.amount)", "unknown dataset 'missing'"),
+        ('SUM("ORDERS".amount)', "unknown dataset 'ORDERS'"),
+        ('SUM(orders."AMOUNT")', "undeclared field 'AMOUNT'"),
+        ("SUM(refunds.amount)", "undeclared field"),
+        ("SUM(orders.amount + refunds.amount)", "cannot import Ossie metric"),
+        ("SUM(DISTINCT orders.amount)", "not a simple aggregation"),
+    ],
+)
+def test_ossie_import_rejects_unmappable_model_metrics(sql: str, error: str) -> None:
+    document = _flat_ossie()
+    document["metrics"][0]["expression"] = {"sql": sql}
+    with pytest.raises(MetricError, match=error):
+        from_osi(document)
+
+
+def test_ossie_import_rejects_ambiguous_dataset_names() -> None:
+    document = _flat_ossie()
+    orders = document["datasets"][0]
+    document["datasets"].append(
+        {**orders, "source": "a.different.orders", "metrics": []}
+    )
+    with pytest.raises(MetricError, match="duplicate dataset name 'orders'"):
+        from_osi(document)
+
+
+def test_ossie_import_rejects_ambiguous_unquoted_field_reference() -> None:
+    document = _flat_ossie()
+    fields = document["datasets"][0]["fields"]
+    fields.append({"name": "AMOUNT", "expression": {"sql": "another_amount"}})
+    with pytest.raises(MetricError, match="ambiguous identifier 'Amount'"):
+        from_osi(document)
+
+
+def test_ossie_import_does_not_use_an_opaque_dialect_for_a_metric() -> None:
+    document = _flat_ossie()
+    document["metrics"][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "COUNT(amount)"}]
+    }
+    with pytest.raises(MetricError, match="portable"):
+        from_osi(document)

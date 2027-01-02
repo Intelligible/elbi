@@ -22,10 +22,19 @@ import jsonschema
 from ..errors import SpecValidationError
 
 #: The Metric Spec version this SDK implements (MAJOR.MINOR).
-METRIC_SPEC_VERSION = "1.0"
+METRIC_SPEC_VERSION = "1.1"
 
 #: Aggregation functions a measure may use (MetricFlow-aligned names).
-AGGREGATIONS = ("sum", "average", "count", "count_distinct", "min", "max", "median")
+AGGREGATIONS = (
+    "sum",
+    "average",
+    "count",
+    "count_non_null",
+    "count_distinct",
+    "min",
+    "max",
+    "median",
+)
 
 #: Time grains a time dimension may roll up to.
 GRAINS = ("hour", "day", "week", "month", "quarter", "year")
@@ -38,7 +47,8 @@ FILTER_OPS = ("eq", "ne", "lt", "le", "gt", "ge", "in")
 class Measure:
     """An aggregation over a column of the source rows.
 
-    ``column`` is omitted only for ``agg="count"`` (which counts rows).
+    ``count`` counts rows and accepts an optional column for compatibility with
+    existing definitions. ``count_non_null`` counts non-null values in its column.
     """
 
     agg: str

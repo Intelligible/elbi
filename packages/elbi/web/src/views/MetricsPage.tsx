@@ -98,8 +98,11 @@ function formula(metric: Metric): string {
       return metric.expr ?? "(expression)"
     case "cumulative":
       return `cumulative ${metric.inputMetric}${metric.window ? ` over ${metric.window}` : " to date"}`
-    default:
-      return `${metric.measure?.agg}(${metric.measure?.column ?? "*"}) of ${metric.source}`
+    default: {
+      const agg = metric.measure?.agg
+      const column = agg === "count" ? "*" : (metric.measure?.column ?? "*")
+      return `${agg === "count_non_null" ? "count" : agg}(${column}) of ${metric.source}`
+    }
   }
 }
 
@@ -1262,11 +1265,15 @@ function NewMetricDialog({
         format,
       }
     } else {
+      const measureColumn = column.trim() ? column : undefined
       metric = {
         name,
         type,
         source,
-        measure: { agg, column: agg === "count" ? undefined : column },
+        measure: {
+          agg: agg === "count" && measureColumn ? "count_non_null" : agg,
+          column: measureColumn,
+        },
         dimensions: dims,
         timeDimension: timeColumn ? { column: timeColumn } : undefined,
         description: desc,
@@ -1369,7 +1376,7 @@ function NewMetricDialog({
           {type === "simple" ? (
             <>
               <Select value={source} onValueChange={setSource}>
-                <SelectTrigger className="text-sm">
+                <SelectTrigger aria-label="Source derivation" className="text-sm">
                   <SelectValue placeholder="Source derivation (certified)" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1382,7 +1389,7 @@ function NewMetricDialog({
               </Select>
               <div className="flex gap-2">
                 <Select value={agg} onValueChange={(v) => setAgg(v as Agg)}>
-                  <SelectTrigger className="w-40 text-sm">
+                  <SelectTrigger aria-label="Aggregation" className="w-40 text-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1394,9 +1401,9 @@ function NewMetricDialog({
                   </SelectContent>
                 </Select>
                 <Input
-                  placeholder={agg === "count" ? "(no column)" : "column"}
+                  aria-label="Column"
+                  placeholder={agg === "count" ? "Column (blank counts rows)" : "column"}
                   value={column}
-                  disabled={agg === "count"}
                   onChange={(e) => setColumn(e.target.value)}
                 />
               </div>

@@ -11,8 +11,8 @@ JSON Schema, so what we emit is conformant OSI, not merely OSI-shaped. It also c
 the exact elbi definition in a ``COMMON`` ``custom_extensions`` entry (OSI's
 ``vendor_name`` is a fixed enum, so a non-listed producer namespaces itself inside the
 entry's ``data``), giving a lossless round-trip while staying readable to other tools.
-Import restores that extension when present; otherwise it maps a foreign model
-best-effort, parsing simple ``AGG(column)`` metric expressions.
+Import restores that extension when present. It maps simple single-dataset
+aggregations from both OSI 0.1.1 and the bundled Apache Ossie 0.3.0.dev0 draft.
 
 OSI is pre-1.0 (this targets the released 0.1.1 schema): the core metric object has no
 type/format/filter fields, so those richer semantics ride in the extension rather than
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Any
@@ -40,10 +41,14 @@ class _Dataset:
     source: str
     dimensions: tuple[str, ...]
     time_field: str | None
+    fields: frozenset[str]
 
 
-#: The released OSI spec version this adapter targets and validates against.
+#: The released OSI version used for export.
 OSI_VERSION = "0.1.1"
+
+#: The Apache Ossie draft version supported for import.
+OSSIE_DRAFT_VERSION = "0.3.0.dev0"
 
 #: OSI's ``vendor_name`` is a fixed enum; a non-listed producer uses ``COMMON`` and
 #: namespaces its payload with ``_PRODUCER`` inside the extension's ``data``.
@@ -59,6 +64,7 @@ _DIALECT = "ANSI_SQL"
 _AGG_SQL = {
     "sum": "SUM",
     "average": "AVG",
+    "count_non_null": "COUNT",
     "min": "MIN",
     "max": "MAX",
     "median": "MEDIAN",
@@ -73,9 +79,14 @@ _SQL_AGG = {
     "MEDIAN": "median",
 }
 
-#: A simple ``AGG(col)``, ``COUNT(*)``, or ``COUNT(DISTINCT col)`` expression.
+_IDENTIFIER = r'(?:"(?:[^"]|"")+"|[A-Za-z_][\w]*)'
+
+_OSSIE_TEMPORAL_TYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
+
+#: A simple aggregate over one declared field, optionally qualified by its dataset.
 _AGG_RE = re.compile(
-    r"^\s*(?P<fn>[A-Za-z_]+)\s*\(\s*(?P<distinct>DISTINCT\s+)?(?P<col>\*|\"[^\"]+\"|[A-Za-z_][\w]*)\s*\)\s*$",
+    rf"\s*(?P<fn>[A-Za-z_]+)\s*\(\s*(?P<distinct>DISTINCT\s+)?"
+    rf"(?:(?P<dataset>{_IDENTIFIER})\s*\.\s*)?(?P<col>\*|{_IDENTIFIER})\s*\)\s*",
     re.IGNORECASE,
 )
 
@@ -110,14 +121,14 @@ def to_osi(metric_set: MetricSet, *, model_name: str = "elbi") -> dict[str, Any]
 
 
 def validate_osi(document: dict[str, Any]) -> None:
-    """Validate ``document`` against the bundled OSI JSON Schema.
+    """Validate ``document`` against the bundled schema for its version.
 
     Raises:
         MetricError: if it does not conform (e.g. an empty model, OSI requires at least
             one dataset, or an unknown ``vendor_name``), with the offending path.
     """
     try:
-        jsonschema.validate(document, _osi_schema())
+        jsonschema.validate(document, _osi_schema(document.get("version")))
     except jsonschema.ValidationError as exc:
         location = "/".join(str(p) for p in exc.absolute_path) or "(root)"
         raise MetricError(
@@ -125,9 +136,13 @@ def validate_osi(document: dict[str, Any]) -> None:
         ) from exc
 
 
-def _osi_schema() -> dict[str, Any]:
-    """The bundled OSI JSON Schema (the released 0.1.1 core spec)."""
-    resource = files("elbi_core") / "spec" / "osi.schema.json"
+def _osi_schema(version: object) -> dict[str, Any]:
+    filename = (
+        "ossie-0.3.0.dev0.schema.json"
+        if version == OSSIE_DRAFT_VERSION
+        else "osi.schema.json"
+    )
+    resource = files("elbi_core") / "spec" / filename
     schema: dict[str, Any] = json.loads(resource.read_text(encoding="utf-8"))
     return schema
 
@@ -135,7 +150,7 @@ def _osi_schema() -> dict[str, Any]:
 def from_osi(
     document: dict[str, Any], *, source_for: dict[str, str] | None = None
 ) -> MetricSet:
-    """Import an OSI semantic-model document as a metric set.
+    """Import an OSI 0.1.1 or Apache Ossie draft document as a metric set.
 
     When a metric carries the elbi vendor extension (an OSI produced by
     :func:`to_osi`), its exact definition is restored. Otherwise the metric is mapped
@@ -145,13 +160,29 @@ def from_osi(
     OSI has no such field, so the tag is an elbi convenience and is excluded
     from the conformance check rather than rejected by it.
 
+    Draft metrics must use portable SQL over one dataset's declared logical fields.
+    Model-scoped metrics qualify each field with its dataset name. Dataset-scoped
+    metrics use unqualified field names and can count rows with ``COUNT(*)``.
+
     Raises:
         MetricError: if ``document`` is not schema-conformant OSI, or if a foreign
             metric's expression is not a simple aggregation and no vendor extension is
             present to fall back on.
     """
-    validate_osi(_without_dataset_tags(document))
-    models = document.get("semantic_model") or []
+    if document.get("version") == OSSIE_DRAFT_VERSION:
+        validate_osi(document)
+        metrics = _ossie_metrics(document, source_for)
+    else:
+        validate_osi(_without_dataset_tags(document))
+        metrics = _legacy_metrics(document.get("semantic_model", []), source_for)
+    metric_set = MetricSet(metrics=tuple(metrics))
+    metric_set.validate()
+    return metric_set
+
+
+def _legacy_metrics(
+    models: list[dict[str, Any]], source_for: dict[str, str] | None
+) -> list[Metric]:
     metrics: list[Metric] = []
     for model in models:
         datasets = _dataset_index(model, source_for)
@@ -161,9 +192,70 @@ def from_osi(
                 metrics.append(restored)
                 continue
             metrics.append(_import_foreign(entry, datasets))
-    metric_set = MetricSet(metrics=tuple(metrics))
-    metric_set.validate()
-    return metric_set
+    return metrics
+
+
+def _ossie_metrics(
+    document: dict[str, Any], source_for: dict[str, str] | None
+) -> list[Metric]:
+    """Resolve draft metric references to one dataset's logical columns."""
+    datasets = _dataset_index(document, source_for, ossie=True)
+    metrics = [_ossie_metric(entry, datasets) for entry in document.get("metrics", [])]
+    for dataset in document["datasets"]:
+        metrics.extend(
+            _ossie_metric(entry, datasets, scope=dataset["name"])
+            for entry in dataset.get("metrics", [])
+        )
+    return metrics
+
+
+def _ossie_metric(
+    entry: dict[str, Any], datasets: dict[str, _Dataset], *, scope: str | None = None
+) -> Metric:
+    name: str = entry["name"]
+    sql = entry["expression"].get("sql")
+    if sql is None:
+        raise MetricError(f"Ossie metric {name!r} has no portable SQL expression")
+    agg, field, qualifier = _parse_aggregation(
+        name, sql, qualified=scope is None, standard="Ossie"
+    )
+    dataset_name = scope
+    if dataset_name is None:
+        if qualifier is None:
+            guidance = (
+                "use COUNT(*) in a dataset-scoped metric"
+                if field is None
+                else "qualify fields as dataset.field in a model-scoped metric"
+            )
+            raise MetricError(f"cannot import Ossie metric {name!r}: {guidance}")
+        dataset_name = _ossie_name(name, qualifier, datasets)
+        if dataset_name is None:
+            raise MetricError(
+                f"cannot import Ossie metric {name!r}: "
+                f"unknown dataset {_unquote(qualifier)!r}"
+            )
+    dataset = datasets[dataset_name]
+    column = _ossie_name(name, field, dataset.fields) if field is not None else None
+    if field is not None and column is None:
+        raise MetricError(
+            f"cannot import Ossie metric {name!r}: "
+            f"undeclared field {_unquote(field)!r} on dataset {dataset_name!r}"
+        )
+    return _simple_metric(entry, Measure(agg, column), dataset)
+
+
+def _ossie_name(metric: str, reference: str, declared: Collection[str]) -> str | None:
+    """Resolve a SQL identifier to the spelling used by the source derivation."""
+    if reference.startswith('"'):
+        name = _unquote(reference)
+        return name if name in declared else None
+    normalized = reference.upper()
+    matches = [name for name in declared if name.upper() == normalized]
+    if len(matches) > 1:
+        raise MetricError(
+            f"cannot import Ossie metric {metric!r}: ambiguous identifier {reference!r}"
+        )
+    return matches[0] if matches else None
 
 
 def _without_dataset_tags(document: dict[str, Any]) -> dict[str, Any]:
@@ -275,36 +367,40 @@ def _metric_sql(metric: Metric, metric_set: MetricSet) -> str:
 def _measure_sql(measure: Measure) -> str:
     if measure.agg == "count":
         return "COUNT(*)"
+    column = '"' + (measure.column or "").replace('"', '""') + '"'
     if measure.agg == "count_distinct":
-        return f'COUNT(DISTINCT "{measure.column}")'
-    return f'{_AGG_SQL[measure.agg]}("{measure.column}")'
+        return f"COUNT(DISTINCT {column})"
+    return f"{_AGG_SQL[measure.agg]}({column})"
 
 
 def _dataset_index(
-    model: dict[str, Any], source_for: dict[str, str] | None
+    model: dict[str, Any], source_for: dict[str, str] | None, *, ossie: bool = False
 ) -> dict[str, _Dataset]:
     """Map each OSI dataset name to its source derivation and dimension fields."""
     index: dict[str, _Dataset] = {}
     for dataset in model.get("datasets", []):
         name = str(dataset["name"])
+        if name in index:
+            raise MetricError(f"cannot import metrics: duplicate dataset name {name!r}")
         fields = dataset.get("fields", [])
+        time_fields = [str(f["name"]) for f in fields if _is_time(f, ossie=ossie)]
+        time_field = next(iter(time_fields), None)
+        # A metric has one time axis. Keep additional Ossie time fields groupable.
+        time_dimensions = {time_field} if ossie else set(time_fields)
         index[name] = _Dataset(
             source=(source_for or {}).get(name, name),
             dimensions=tuple(
-                str(f["name"])
-                for f in fields
-                if not f.get("dimension", {}).get("is_time", False)
+                str(f["name"]) for f in fields if f["name"] not in time_dimensions
             ),
-            time_field=next(
-                (
-                    str(f["name"])
-                    for f in fields
-                    if f.get("dimension", {}).get("is_time", False)
-                ),
-                None,
-            ),
+            time_field=time_field,
+            fields=frozenset(f["name"] for f in fields),
         )
     return index
+
+
+def _is_time(field: dict[str, Any], *, ossie: bool) -> bool:
+    default = ossie and field.get("datatype") in _OSSIE_TEMPORAL_TYPES
+    return bool(field.get("dimension", {}).get("is_time", default))
 
 
 def _from_extension(entry: dict[str, Any]) -> Metric | None:
@@ -323,13 +419,19 @@ def _from_extension(entry: dict[str, Any]) -> Metric | None:
 
 def _import_foreign(entry: dict[str, Any], datasets: dict[str, _Dataset]) -> Metric:
     name = str(entry["name"])
-    agg, column = _parse_aggregation(name, _first_expression(entry))
-    dataset = _dataset_for(name, entry, datasets)
+    agg, column, _ = _parse_aggregation(name, _first_expression(entry))
+    measure = Measure(agg, _unquote(column) if column is not None else None)
+    return _simple_metric(entry, measure, _dataset_for(name, entry, datasets))
+
+
+def _simple_metric(
+    entry: dict[str, Any], measure: Measure, dataset: _Dataset
+) -> Metric:
     return Metric(
-        name=name,
+        name=str(entry["name"]),
         type="simple",
         source=dataset.source,
-        measure=Measure(agg=agg, column=column),
+        measure=measure,
         dimensions=dataset.dimensions,
         time_dimension=(
             TimeDimension(column=dataset.time_field) if dataset.time_field else None
@@ -365,25 +467,40 @@ def _first_expression(entry: dict[str, Any]) -> str:
     return str(dialects[0].get("expression", ""))
 
 
-def _parse_aggregation(name: str, expression: str) -> tuple[str, str | None]:
-    match = _AGG_RE.match(expression)
-    if match is None:
-        raise MetricError(
-            f"cannot import OSI metric {name!r}: expression {expression!r} is not a "
-            "simple aggregation (AGG(column)); only simple metrics import without a "
-            "vendor extension"
-        )
-    fn = match.group("fn").upper()
-    column = match.group("col").strip('"')
-    if fn == "COUNT":
-        if match.group("distinct"):
-            return "count_distinct", column
-        return "count", None if column == "*" else column
-    if fn not in _SQL_AGG:
-        raise MetricError(
-            f"cannot import OSI metric {name!r}: unknown aggregation {fn!r}"
-        )
-    return _SQL_AGG[fn], column
+def _parse_aggregation(
+    name: str, expression: str, *, qualified: bool = False, standard: str = "OSI"
+) -> tuple[str, str | None, str | None]:
+    match = _AGG_RE.fullmatch(expression)
+    if match is not None:
+        fn = match["fn"].upper()
+        qualifier = match["dataset"]
+        distinct = bool(match["distinct"])
+        star = match["col"] == "*"
+        if (qualifier is None or qualified) and (
+            (fn == "COUNT" and (not star or not (distinct or qualifier)))
+            or (fn != "COUNT" and not (distinct or star))
+        ):
+            column = None if star else match["col"]
+            if fn == "COUNT":
+                if star:
+                    return "count", None, qualifier
+                agg = "count_distinct" if distinct else "count_non_null"
+                return agg, column, qualifier
+            if fn in _SQL_AGG:
+                return _SQL_AGG[fn], column, qualifier
+            raise MetricError(
+                f"cannot import {standard} metric {name!r}: unknown aggregation {fn!r}"
+            )
+    raise MetricError(
+        f"cannot import {standard} metric {name!r}: expression {expression!r} is not a "
+        "simple aggregation over one field or COUNT(*)"
+    )
+
+
+def _unquote(identifier: str) -> str:
+    if identifier.startswith('"'):
+        return identifier[1:-1].replace('""', '"')
+    return identifier
 
 
 def _opt_str(value: Any) -> str | None:

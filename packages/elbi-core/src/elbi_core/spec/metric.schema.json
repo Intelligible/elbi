@@ -148,6 +148,7 @@
             "sum",
             "average",
             "count",
+            "count_non_null",
             "count_distinct",
             "min",
             "max",
@@ -155,7 +156,7 @@
           ]
         },
         "column": {
-          "description": "The column to aggregate. Omitted only for 'count' (counts rows).",
+          "description": "The column to aggregate. 'count_non_null' requires a column. 'count' counts rows and accepts a column for compatibility with existing definitions.",
           "type": "string",
           "minLength": 1
         }

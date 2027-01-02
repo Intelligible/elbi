@@ -1,0 +1,4 @@
+data:
+  orders: ./fixtures/orders.json
+  ossie_model: ./fixtures/sales.ossie.json
+  saved_query: ./fixtures/revenue.query.json

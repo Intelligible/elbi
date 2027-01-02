@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .metrics.osi import from_osi
+from .metrics.osi import OSSIE_DRAFT_VERSION, from_osi
 from .metrics.spec import MetricSet
 from .versioning import canonical_json
 
@@ -80,6 +80,8 @@ class SemanticModel:
 
 
 def _first_model_name(document: Mapping[str, Any]) -> str:
+    if document.get("version") == OSSIE_DRAFT_VERSION:
+        return str(document["name"])
     models = document.get("semantic_model") or []
     if not models:
         raise ValueError(

@@ -23,11 +23,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLISHED = ROOT / "spec"
 VENDORED = ROOT / "packages/elbi-core/src/elbi_core/spec"
 
-#: Schemas the package vendors without publishing. `osi.schema.json` and
-#: `component.schema.json` are somebody else's standards (Open Semantic Interchange and
-#: OpenReasoningComponents, respectively), consumed for import/validation, so neither
-#: has a counterpart under `spec/`.
-NOT_PUBLISHED = {"osi.schema.json", "component.schema.json"}
+#: External standards used for import and validation. These have no counterpart in
+#: the ELBI specification under `spec/`.
+NOT_PUBLISHED = {
+    "component.schema.json",
+    "osi.schema.json",
+    "ossie-0.3.0.dev0.schema.json",
+}
 
 PUBLISHED_SCHEMAS = sorted(path.name for path in PUBLISHED.glob("*.schema.json"))
 
