@@ -64,6 +64,7 @@ _DIALECT = "ANSI_SQL"
 _AGG_SQL = {
     "sum": "SUM",
     "average": "AVG",
+    "count_non_null": "COUNT",
     "min": "MIN",
     "max": "MAX",
     "median": "MEDIAN",
@@ -79,6 +80,8 @@ _SQL_AGG = {
 }
 
 _IDENTIFIER = r'(?:"(?:[^"]|"")+"|[A-Za-z_][\w]*)'
+
+_OSSIE_TEMPORAL_TYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
 
 #: A simple aggregate over one declared field, optionally qualified by its dataset.
 _AGG_RE = re.compile(
@@ -196,7 +199,7 @@ def _ossie_metrics(
     document: dict[str, Any], source_for: dict[str, str] | None
 ) -> list[Metric]:
     """Resolve draft metric references to one dataset's logical columns."""
-    datasets = _dataset_index(document, source_for)
+    datasets = _dataset_index(document, source_for, ossie=True)
     metrics = [_ossie_metric(entry, datasets) for entry in document.get("metrics", [])]
     for dataset in document["datasets"]:
         metrics.extend(
@@ -362,16 +365,16 @@ def _metric_sql(metric: Metric, metric_set: MetricSet) -> str:
 
 
 def _measure_sql(measure: Measure) -> str:
-    column = '"' + (measure.column or "").replace('"', '""') + '"'
     if measure.agg == "count":
-        return "COUNT(*)" if measure.column is None else f"COUNT({column})"
+        return "COUNT(*)"
+    column = '"' + (measure.column or "").replace('"', '""') + '"'
     if measure.agg == "count_distinct":
         return f"COUNT(DISTINCT {column})"
     return f"{_AGG_SQL[measure.agg]}({column})"
 
 
 def _dataset_index(
-    model: dict[str, Any], source_for: dict[str, str] | None
+    model: dict[str, Any], source_for: dict[str, str] | None, *, ossie: bool = False
 ) -> dict[str, _Dataset]:
     """Map each OSI dataset name to its source derivation and dimension fields."""
     index: dict[str, _Dataset] = {}
@@ -380,24 +383,24 @@ def _dataset_index(
         if name in index:
             raise MetricError(f"cannot import metrics: duplicate dataset name {name!r}")
         fields = dataset.get("fields", [])
+        time_fields = [str(f["name"]) for f in fields if _is_time(f, ossie=ossie)]
+        time_field = next(iter(time_fields), None)
+        # A metric has one time axis. Keep additional Ossie time fields groupable.
+        time_dimensions = {time_field} if ossie else set(time_fields)
         index[name] = _Dataset(
             source=(source_for or {}).get(name, name),
             dimensions=tuple(
-                str(f["name"])
-                for f in fields
-                if not f.get("dimension", {}).get("is_time", False)
+                str(f["name"]) for f in fields if f["name"] not in time_dimensions
             ),
-            time_field=next(
-                (
-                    str(f["name"])
-                    for f in fields
-                    if f.get("dimension", {}).get("is_time", False)
-                ),
-                None,
-            ),
+            time_field=time_field,
             fields=frozenset(f["name"] for f in fields),
         )
     return index
+
+
+def _is_time(field: dict[str, Any], *, ossie: bool) -> bool:
+    default = ossie and field.get("datatype") in _OSSIE_TEMPORAL_TYPES
+    return bool(field.get("dimension", {}).get("is_time", default))
 
 
 def _from_extension(entry: dict[str, Any]) -> Metric | None:
@@ -479,7 +482,10 @@ def _parse_aggregation(
         ):
             column = None if star else match["col"]
             if fn == "COUNT":
-                return "count_distinct" if distinct else "count", column, qualifier
+                if star:
+                    return "count", None, qualifier
+                agg = "count_distinct" if distinct else "count_non_null"
+                return agg, column, qualifier
             if fn in _SQL_AGG:
                 return _SQL_AGG[fn], column, qualifier
             raise MetricError(

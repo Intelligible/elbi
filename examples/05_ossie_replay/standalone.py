@@ -5,7 +5,7 @@
 #     "duckdb==1.5.6",
 #     "elbi-cli==0.3.0",
 #     "elbi-core[duckdb]==0.3.0",
-#     "pyarrow==20.0.0",
+#     "pyarrow==26.0.1",
 # ]
 # ///
 """Replay a saved Dosi revenue query over MCP with ELBI.

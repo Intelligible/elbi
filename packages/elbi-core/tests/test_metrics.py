@@ -648,6 +648,75 @@ def test_ossie_import_resolves_local_and_model_scoped_metrics() -> None:
     assert from_osi(exported) == metric_set
 
 
+def test_legacy_count_with_column_keeps_counting_rows() -> None:
+    original = MetricSet.from_manifest(
+        {
+            "specVersion": "1.0",
+            "kind": "MetricSet",
+            "metrics": [
+                {
+                    "name": "orders_count",
+                    "type": "simple",
+                    "source": "orders",
+                    "measure": {"agg": "count", "column": "amount"},
+                }
+            ],
+        }
+    )
+    rows = [{"amount": 10}, {"amount": None}]
+    assert resolve_metric(original, "orders_count", lambda _: rows).rows == [
+        {"orders_count": 2}
+    ]
+    exported = to_osi(original)
+    expression = exported["semantic_model"][0]["metrics"][0]["expression"]
+    assert expression["dialects"][0]["expression"] == "COUNT(*)"
+    assert from_osi(exported) == original
+
+
+def test_ossie_quoted_field_rejects_case_collisions_in_source_rows() -> None:
+    metrics = from_osi(_flat_ossie())
+    rows = [{"AMOUNT": 30, "amount": None}]
+    with pytest.raises(MetricError, match="ambiguous source column 'amount'"):
+        resolve_metric(metrics, "known_amounts", lambda _: rows)
+
+
+def test_ossie_import_uses_temporal_datatype_and_respects_explicit_opt_out() -> None:
+    document = _flat_ossie()
+    document["datasets"][0]["fields"].extend(
+        [
+            {
+                "name": "audit_time",
+                "expression": {"sql": "audit_time"},
+                "datatype": "DateTime",
+                "dimension": {"is_time": False},
+            },
+            {
+                "name": "ordered_at",
+                "expression": {"sql": "ordered_at"},
+                "datatype": "DateTime",
+            },
+            {
+                "name": "shipped_on",
+                "expression": {"sql": "shipped_on"},
+                "datatype": "Date",
+            },
+        ]
+    )
+    metrics = from_osi(document)
+    gross = metrics.metric("gross")
+    assert gross is not None
+    assert gross.time_dimension == TimeDimension(column="ordered_at")
+    assert gross.dimensions == ("amount", "audit_time", "shipped_on")
+    rows = [
+        {"amount": 6, "ordered_at": "2026-01-01T12:00:00"},
+        {"amount": 7, "ordered_at": "2026-01-01T17:00:00"},
+    ]
+    result = resolve_metric(
+        metrics, "gross", lambda _: rows, group_by=["ordered_at"], grain="day"
+    )
+    assert [row["gross"] for row in result.rows] == [13]
+
+
 @pytest.mark.parametrize(
     ("sql", "error"),
     [

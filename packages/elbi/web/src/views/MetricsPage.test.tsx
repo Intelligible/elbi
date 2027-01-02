@@ -90,7 +90,11 @@ describe("MetricsPage", () => {
   })
   afterEach(() => vi.clearAllMocks())
 
-  it.each(["amount", ""])("defines count with column %j", async (column) => {
+  it.each([
+    ["amount", { agg: "count_non_null", column: "amount" }],
+    ["", { agg: "count", column: undefined }],
+    ["  ", { agg: "count", column: undefined }],
+  ])("defines count with column %j", async (column, measure) => {
     vi.mocked(listDerivations).mockResolvedValue([{ name: "orders_clean" }])
     const user = userEvent.setup()
     renderPage()
@@ -106,7 +110,7 @@ describe("MetricsPage", () => {
     expect(defineMetric).toHaveBeenCalledWith(
       expect.objectContaining({
         source: "orders_clean",
-        measure: { agg: "count", column: column || undefined },
+        measure,
       }),
     )
   })

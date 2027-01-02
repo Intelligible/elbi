@@ -1,7 +1,8 @@
 // API client and types for the semantic-layer metrics surface: define metrics over
 // certified derivations, query them by dimension/grain/filter, and interchange via OSI.
 
-export type Agg = "sum" | "average" | "count" | "count_distinct" | "min" | "max" | "median"
+export type Agg =
+  "sum" | "average" | "count" | "count_non_null" | "count_distinct" | "min" | "max" | "median"
 
 export type Grain = "hour" | "day" | "week" | "month" | "quarter" | "year"
 

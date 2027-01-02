@@ -98,8 +98,11 @@ function formula(metric: Metric): string {
       return metric.expr ?? "(expression)"
     case "cumulative":
       return `cumulative ${metric.inputMetric}${metric.window ? ` over ${metric.window}` : " to date"}`
-    default:
-      return `${metric.measure?.agg}(${metric.measure?.column ?? "*"}) of ${metric.source}`
+    default: {
+      const agg = metric.measure?.agg
+      const column = agg === "count" ? "*" : (metric.measure?.column ?? "*")
+      return `${agg === "count_non_null" ? "count" : agg}(${column}) of ${metric.source}`
+    }
   }
 }
 
@@ -1262,11 +1265,15 @@ function NewMetricDialog({
         format,
       }
     } else {
+      const measureColumn = column.trim() ? column : undefined
       metric = {
         name,
         type,
         source,
-        measure: { agg, column: column || undefined },
+        measure: {
+          agg: agg === "count" && measureColumn ? "count_non_null" : agg,
+          column: measureColumn,
+        },
         dimensions: dims,
         timeDimension: timeColumn ? { column: timeColumn } : undefined,
         description: desc,

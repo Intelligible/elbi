@@ -18,6 +18,7 @@ import operator
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from statistics import fmean
+from string import ascii_lowercase, ascii_uppercase
 from typing import Any
 
 from ..errors import MetricError
@@ -33,10 +34,14 @@ SourceLoader = Callable[[str], list[Row]]
 _AGG_FN = {
     "sum": "sum",
     "average": "avg",
+    "count_non_null": "count",
     "min": "min",
     "max": "max",
     "median": "median",
 }
+
+#: DuckDB folds ASCII case in both quoted and unquoted identifiers.
+_IDENTIFIER_CASE = str.maketrans(ascii_uppercase, ascii_lowercase)
 
 #: Filter comparison operator to SQL (``in`` is expanded separately).
 _OP_SQL = {"eq": "=", "ne": "<>", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
@@ -157,7 +162,9 @@ def _simple_parts(
         out_columns.append(dimension)
 
     if metric.measure.column is not None:
-        _require_column(metric, metric.measure.column, available)
+        _require_column(
+            metric, metric.measure.column, available, used=metric.measure.agg != "count"
+        )
     select_parts.append(f"{_value_expr(metric.measure)} AS {_qi(metric.name)}")
     out_columns.append(metric.name)
     return out_columns, group_parts, select_parts
@@ -426,7 +433,7 @@ def _period_value(period_agg: str, values: list[Any]) -> float | None:
 def _value_expr(measure: Measure) -> str:
     """The SQL aggregation expression for a measure."""
     if measure.agg == "count":
-        return "count(*)" if measure.column is None else f"count({_qi(measure.column)})"
+        return "count(*)"
     if measure.agg == "count_distinct":
         return f"count(distinct {_qi(_require(measure))})"
     return f"{_AGG_FN[measure.agg]}({_qi(_require(measure))})"
@@ -456,11 +463,22 @@ def _where(
     return " AND ".join(clauses), params
 
 
-def _require_column(metric: Metric, column: str, available: set[str]) -> None:
+def _require_column(
+    metric: Metric, column: str, available: set[str], *, used: bool = True
+) -> None:
     if column not in available:
         raise MetricError(
             f"metric {metric.name!r} references column {column!r}, "
             f"absent from its source rows"
+        )
+    folded = column.translate(_IDENTIFIER_CASE)
+    if used and any(
+        other != column and other.translate(_IDENTIFIER_CASE) == folded
+        for other in available
+    ):
+        raise MetricError(
+            f"metric {metric.name!r} references ambiguous source column {column!r}; "
+            "source column names must differ by more than ASCII case"
         )
 
 
