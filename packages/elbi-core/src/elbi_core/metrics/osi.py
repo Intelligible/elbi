@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Any
@@ -146,7 +147,7 @@ def _osi_schema(version: object) -> dict[str, Any]:
 def from_osi(
     document: dict[str, Any], *, source_for: dict[str, str] | None = None
 ) -> MetricSet:
-    """Import an OSI semantic-model document as a metric set.
+    """Import an OSI 0.1.1 or Apache Ossie draft document as a metric set.
 
     When a metric carries the elbi vendor extension (an OSI produced by
     :func:`to_osi`), its exact definition is restored. Otherwise the metric is mapped
@@ -155,6 +156,10 @@ def from_osi(
     derivation. A metric may carry a ``dataset`` tag naming the dataset it belongs to;
     OSI has no such field, so the tag is an elbi convenience and is excluded
     from the conformance check rather than rejected by it.
+
+    Draft metrics must use portable SQL over one dataset's declared logical fields.
+    Model-scoped metrics qualify each field with its dataset name. Dataset-scoped
+    metrics use unqualified field names and can count rows with ``COUNT(*)``.
 
     Raises:
         MetricError: if ``document`` is not schema-conformant OSI, or if a foreign
@@ -208,19 +213,46 @@ def _ossie_metric(
     sql = entry["expression"].get("sql")
     if sql is None:
         raise MetricError(f"Ossie metric {name!r} has no portable SQL expression")
-    measure, qualifier = _parse_aggregation(name, sql, qualified=scope is None)
-    dataset_name = scope if scope is not None else qualifier
-    if dataset_name is None or dataset_name not in datasets:
-        raise MetricError(
-            f"cannot import Ossie metric {name!r}: name a dataset with dataset.field"
-        )
+    agg, field, qualifier = _parse_aggregation(
+        name, sql, qualified=scope is None, standard="Ossie"
+    )
+    dataset_name = scope
+    if dataset_name is None:
+        if qualifier is None:
+            guidance = (
+                "use COUNT(*) in a dataset-scoped metric"
+                if field is None
+                else "qualify fields as dataset.field in a model-scoped metric"
+            )
+            raise MetricError(f"cannot import Ossie metric {name!r}: {guidance}")
+        dataset_name = _ossie_name(name, qualifier, datasets)
+        if dataset_name is None:
+            raise MetricError(
+                f"cannot import Ossie metric {name!r}: "
+                f"unknown dataset {_unquote(qualifier)!r}"
+            )
     dataset = datasets[dataset_name]
-    if measure.column is not None and measure.column not in dataset.fields:
+    column = _ossie_name(name, field, dataset.fields) if field is not None else None
+    if field is not None and column is None:
         raise MetricError(
-            f"cannot import Ossie metric {name!r}: undeclared field {measure.column!r} "
-            f"on dataset {dataset_name!r}"
+            f"cannot import Ossie metric {name!r}: "
+            f"undeclared field {_unquote(field)!r} on dataset {dataset_name!r}"
         )
-    return _simple_metric(entry, measure, dataset)
+    return _simple_metric(entry, Measure(agg, column), dataset)
+
+
+def _ossie_name(metric: str, reference: str, declared: Collection[str]) -> str | None:
+    """Resolve a SQL identifier to the spelling used by the source derivation."""
+    if reference.startswith('"'):
+        name = _unquote(reference)
+        return name if name in declared else None
+    normalized = reference.upper()
+    matches = [name for name in declared if name.upper() == normalized]
+    if len(matches) > 1:
+        raise MetricError(
+            f"cannot import Ossie metric {metric!r}: ambiguous identifier {reference!r}"
+        )
+    return matches[0] if matches else None
 
 
 def _without_dataset_tags(document: dict[str, Any]) -> dict[str, Any]:
@@ -345,6 +377,8 @@ def _dataset_index(
     index: dict[str, _Dataset] = {}
     for dataset in model.get("datasets", []):
         name = str(dataset["name"])
+        if name in index:
+            raise MetricError(f"cannot import metrics: duplicate dataset name {name!r}")
         fields = dataset.get("fields", [])
         index[name] = _Dataset(
             source=(source_for or {}).get(name, name),
@@ -382,7 +416,8 @@ def _from_extension(entry: dict[str, Any]) -> Metric | None:
 
 def _import_foreign(entry: dict[str, Any], datasets: dict[str, _Dataset]) -> Metric:
     name = str(entry["name"])
-    measure, _ = _parse_aggregation(name, _first_expression(entry))
+    agg, column, _ = _parse_aggregation(name, _first_expression(entry))
+    measure = Measure(agg, _unquote(column) if column is not None else None)
     return _simple_metric(entry, measure, _dataset_for(name, entry, datasets))
 
 
@@ -430,8 +465,8 @@ def _first_expression(entry: dict[str, Any]) -> str:
 
 
 def _parse_aggregation(
-    name: str, expression: str, *, qualified: bool = False
-) -> tuple[Measure, str | None]:
+    name: str, expression: str, *, qualified: bool = False, standard: str = "OSI"
+) -> tuple[str, str | None, str | None]:
     match = _AGG_RE.fullmatch(expression)
     if match is not None:
         fn = match["fn"].upper()
@@ -442,21 +477,17 @@ def _parse_aggregation(
             (fn == "COUNT" and (not star or not (distinct or qualifier)))
             or (fn != "COUNT" and not (distinct or star))
         ):
-            column = None if star else _unquote(match["col"])
-            dataset = _unquote(qualifier) if qualifier else None
+            column = None if star else match["col"]
             if fn == "COUNT":
-                return Measure(
-                    "count_distinct" if distinct else "count", column
-                ), dataset
+                return "count_distinct" if distinct else "count", column, qualifier
             if fn in _SQL_AGG:
-                return Measure(_SQL_AGG[fn], column), dataset
+                return _SQL_AGG[fn], column, qualifier
             raise MetricError(
-                f"cannot import OSI metric {name!r}: unknown aggregation {fn!r}"
+                f"cannot import {standard} metric {name!r}: unknown aggregation {fn!r}"
             )
     raise MetricError(
-        f"cannot import OSI metric {name!r}: expression {expression!r} is not a "
-        "simple aggregation (AGG(column)); only simple metrics import without a "
-        "vendor extension"
+        f"cannot import {standard} metric {name!r}: expression {expression!r} is not a "
+        "simple aggregation over one field or COUNT(*)"
     )
 
 

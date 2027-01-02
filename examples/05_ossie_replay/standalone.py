@@ -124,7 +124,12 @@ def _create_project(project: Path) -> None:
 
 
 async def _check(
-    project_dir: Path, label: str, expected: int, message_contains: str = ""
+    project_dir: Path,
+    label: str,
+    expected: int,
+    *,
+    message_contains: str | None = None,
+    previous: int | None = None,
 ) -> None:
     project = load_project(project_dir)
     server = build_server(project.registry, project.make_runner)
@@ -134,26 +139,47 @@ async def _check(
     if result.is_error or not texts:
         raise RuntimeError(f"{label}: {texts}")
     answer = json.loads(texts[0])
-    message = json.loads(texts[1])["message"] if len(texts) > 1 else ""
-    if answer != {"revenue": expected} or message_contains not in message:
+    if answer != {"revenue": expected}:
+        raise ValueError(f"{label}: expected revenue {expected}, got {answer}")
+    freshness = json.loads(texts[1]) if len(texts) > 1 else {}
+    message = freshness.get("message", "")
+    if message_contains is None:
+        if freshness:
+            raise ValueError(f"{label}: expected a new answer, got {freshness}")
+    elif message_contains not in message:
+        raise ValueError(f"{label}: expected {message_contains!r}, got {freshness}")
+    previous_text = freshness.get("previous_answer")
+    expected_previous = None if previous is None else {"revenue": previous}
+    previous_answer = None if previous_text is None else json.loads(previous_text)
+    if previous_answer != expected_previous:
         raise ValueError(
-            f"{label}: expected {expected} and {message_contains!r}, got {texts}"
+            f"{label}: expected previous answer {expected_previous}, got {freshness}"
         )
     print(f"{label}: {answer['revenue']}", flush=True)
     if message:
         print(f"  {message}", flush=True)
+    if previous_answer is not None:
+        print(f"  Previous revenue: {previous_answer['revenue']}", flush=True)
 
 
 async def replay(project: Path) -> None:
     """Check reuse and refresh in a fresh MCP session for each call."""
+    query = project / "fixtures" / "revenue.query.json"
+    saved_query = query.read_bytes()
     await _check(project, "First run", 145)
-    await _check(project, "Fresh session", 145, "Saved result")
+    await _check(project, "Fresh session", 145, message_contains="Saved result")
 
     orders = project / "fixtures" / "orders.json"
     rows = json.loads(orders.read_text(encoding="utf-8"))
     rows[1]["amount"] = 15
     _write_json(orders, rows)
-    await _check(project, "Correct one order", 155, "because orders changed")
+    await _check(
+        project,
+        "Correct one order",
+        155,
+        message_contains="because orders changed.",
+        previous=145,
+    )
 
     model = project / "fixtures" / "sales.ossie.json"
     definition = json.loads(model.read_text(encoding="utf-8"))
@@ -162,8 +188,14 @@ async def replay(project: Path) -> None:
     )
     _write_json(model, definition)
     await _check(
-        project, "Exclude refunds in the model", 115, "because ossie_model changed"
+        project,
+        "Exclude refunds in the model",
+        115,
+        message_contains="because ossie_model changed.",
+        previous=155,
     )
+    if query.read_bytes() != saved_query:
+        raise ValueError("the saved metric query changed during replay")
 
 
 if __name__ == "__main__":

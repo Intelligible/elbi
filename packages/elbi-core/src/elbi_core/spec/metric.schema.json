@@ -155,7 +155,7 @@
           ]
         },
         "column": {
-          "description": "The column to aggregate. Omitted only for 'count' (counts rows).",
+          "description": "The column to aggregate. For 'count', a column counts its non-null values; omitting the column counts rows.",
           "type": "string",
           "minLength": 1
         }

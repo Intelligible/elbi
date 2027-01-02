@@ -27,7 +27,8 @@ A **simple** metric aggregates one column of its source:
 
 `source` must be a **certified** derivation; a metric will not serve numbers from an
 unverified one. Aggregations are `sum`, `average`, `count`, `count_distinct`, `min`,
-`max`, and `median`. A **ratio** metric divides one metric by another:
+`max`, and `median`. For `count`, omit `column` to count rows or supply a column
+to count its non-null values. A **ratio** metric divides one metric by another:
 
 ```json
 {
@@ -77,21 +78,30 @@ GET  /api/metrics/osi          # export the set as an OSI document
 POST /api/metrics/osi          # import an OSI document
 ```
 
-Import accepts released OSI `0.1.1` and the bundled Apache Ossie `0.3.0.dev0` schema
-snapshot. Export writes OSI `0.1.1` and a model produced by elbi restores exactly.
-Each imported dataset maps to a source derivation with the same name by default.
+Import accepts released OSI `0.1.1` and the bundled [Apache Ossie `0.3.0.dev0`
+schema snapshot](https://github.com/apache/ossie/blob/409d704ec12ab7033cb91907fe27ec0243ca7e87/core-spec/ossie-schema.json).
+Export writes OSI `0.1.1` and a model produced by elbi restores exactly.
 
 Draft imports support simple aggregations over one dataset's declared logical fields,
 such as `SUM(orders.amount)` for a model-scoped metric or `SUM(amount)` for an orders
-dataset metric. The source derivation supplies the logical column values, including any
-computed fields. The imported metric does not execute Ossie field expressions, joins,
-uses of `AGG` to compose metrics, or nonportable dialects. Use an Ossie query engine
-when the calculation needs those features.
+dataset metric. Put `COUNT(*)` in the dataset's `metrics` list so its row source is
+explicit. Metric names must be unique across all scopes in the imported document.
+ELBI stores them in a single catalog namespace.
+
+Each dataset maps to a certified source derivation with the same name by default.
+For a different name, include `source_for` beside `document` in the import request,
+for example `"source_for": {"orders": "certified_orders"}`. The derivation supplies
+the logical fields, including the results of any Ossie field expressions. Use an Ossie
+query engine for metric expressions involving joins, `AGG` composition, raw source
+columns (`source.column`), or other SQL beyond a simple aggregate.
 
 Importing *converts* a document into metrics. To keep it as a governed dependency
 instead, bind it as a
 [semantic-model input](derivations.md#semantic-model-inputs) to a derivation, so the
-document's content versions the results and the model appears in lineage.
+document's content versions the results and the model appears in lineage. Semantic-model
+inputs use the same metric importer. To replay a richer expression, use a file input
+and pass the model to a query engine as shown in the
+[Ossie replay example](https://github.com/Intelligible/elbi/tree/main/examples/05_ossie_replay).
 
 ## Where this fits
 

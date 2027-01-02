@@ -593,7 +593,7 @@ def _flat_ossie() -> dict[str, Any]:
                 "source": "sales.public.orders",
                 "fields": [{"name": "amount", "expression": {"sql": "amount"}}],
                 "metrics": [
-                    {"name": "gross", "expression": {"sql": "SUM(amount)"}},
+                    {"name": "gross", "expression": {"sql": "SUM(AMOUNT)"}},
                     {"name": "rows", "expression": {"sql": "COUNT(*)"}},
                 ],
             },
@@ -603,7 +603,11 @@ def _flat_ossie() -> dict[str, Any]:
             {
                 "name": "known_amounts",
                 "expression": {"sql": 'COUNT("orders"."amount")'},
-            }
+            },
+            {
+                "name": "max_amount",
+                "expression": {"sql": "MAX(ORDERS.Amount)"},
+            },
         ],
     }
 
@@ -618,6 +622,7 @@ def test_ossie_import_resolves_local_and_model_scoped_metrics() -> None:
     assert {metric.name: metric.source for metric in metric_set.metrics} == {
         "gross": "reviewed_orders",
         "known_amounts": "reviewed_orders",
+        "max_amount": "reviewed_orders",
         "rows": "reviewed_orders",
     }
 
@@ -626,17 +631,33 @@ def test_ossie_import_resolves_local_and_model_scoped_metrics() -> None:
         return [{"amount": 10}, {"amount": None}, {"amount": 20}]
 
     # COUNT(column) counts non-null values; COUNT(*) counts rows.
-    for name, expected in (("gross", 30), ("known_amounts", 2), ("rows", 3)):
+    for name, expected in (
+        ("gross", 30),
+        ("known_amounts", 2),
+        ("max_amount", 20),
+        ("rows", 3),
+    ):
         assert resolve_metric(metric_set, name, load_rows).rows == [{name: expected}]
-    assert from_osi(to_osi(metric_set)) == metric_set
+    exported = to_osi(metric_set)
+    sql_by_name = {
+        metric["name"]: metric["expression"]["dialects"][0]["expression"]
+        for metric in exported["semantic_model"][0]["metrics"]
+    }
+    assert sql_by_name["known_amounts"] == 'COUNT("amount")'
+    assert sql_by_name["rows"] == "COUNT(*)"
+    assert from_osi(exported) == metric_set
 
 
 @pytest.mark.parametrize(
     ("sql", "error"),
     [
-        ("SUM(amount)", "name a dataset"),
+        ("SUM(amount)", "qualify fields as dataset.field"),
+        ("COUNT(*)", "use COUNT\\(\\*\\) in a dataset-scoped metric"),
+        ("SUM(missing.amount)", "unknown dataset 'missing'"),
+        ('SUM("ORDERS".amount)', "unknown dataset 'ORDERS'"),
+        ('SUM(orders."AMOUNT")', "undeclared field 'AMOUNT'"),
         ("SUM(refunds.amount)", "undeclared field"),
-        ("SUM(orders.amount + refunds.amount)", "not a simple aggregation"),
+        ("SUM(orders.amount + refunds.amount)", "cannot import Ossie metric"),
         ("SUM(DISTINCT orders.amount)", "not a simple aggregation"),
     ],
 )
@@ -644,6 +665,24 @@ def test_ossie_import_rejects_unmappable_model_metrics(sql: str, error: str) -> 
     document = _flat_ossie()
     document["metrics"][0]["expression"] = {"sql": sql}
     with pytest.raises(MetricError, match=error):
+        from_osi(document)
+
+
+def test_ossie_import_rejects_ambiguous_dataset_names() -> None:
+    document = _flat_ossie()
+    orders = document["datasets"][0]
+    document["datasets"].append(
+        {**orders, "source": "a.different.orders", "metrics": []}
+    )
+    with pytest.raises(MetricError, match="duplicate dataset name 'orders'"):
+        from_osi(document)
+
+
+def test_ossie_import_rejects_ambiguous_unquoted_field_reference() -> None:
+    document = _flat_ossie()
+    fields = document["datasets"][0]["fields"]
+    fields.append({"name": "AMOUNT", "expression": {"sql": "another_amount"}})
+    with pytest.raises(MetricError, match="ambiguous identifier 'Amount'"):
         from_osi(document)
 
 

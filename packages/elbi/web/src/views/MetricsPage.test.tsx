@@ -11,6 +11,8 @@ import type { Metric } from "@/lib/metrics"
 
 vi.mock("@/lib/metrics", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/metrics")>()),
+  defineMetric: vi.fn(),
+  listDerivations: vi.fn(),
   listMetrics: vi.fn(),
   metricsOverview: vi.fn(),
   queryMetric: vi.fn(),
@@ -25,7 +27,15 @@ vi.mock("@/lib/lineage", async (importOriginal) => ({
 vi.mock("@/components/viz/VizView", () => ({ VizView: () => <div data-testid="viz" /> }))
 
 import { getSubgraph } from "@/lib/lineage"
-import { askMetric, listMetrics, metricHistory, metricsOverview, queryMetric } from "@/lib/metrics"
+import {
+  askMetric,
+  defineMetric,
+  listDerivations,
+  listMetrics,
+  metricHistory,
+  metricsOverview,
+  queryMetric,
+} from "@/lib/metrics"
 import { MetricsPage } from "./MetricsPage"
 
 const METRICS: Metric[] = [
@@ -79,6 +89,27 @@ describe("MetricsPage", () => {
     vi.mocked(getSubgraph).mockResolvedValue({ nodes: [], edges: [] })
   })
   afterEach(() => vi.clearAllMocks())
+
+  it.each(["amount", ""])("defines count with column %j", async (column) => {
+    vi.mocked(listDerivations).mockResolvedValue([{ name: "orders_clean" }])
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole("button", { name: "New metric" }))
+    const dialog = screen.getByRole("dialog", { name: "Define a metric" })
+    await user.type(within(dialog).getByPlaceholderText(/metric_name/), "count_orders")
+    await user.click(within(dialog).getByRole("combobox", { name: "Source derivation" }))
+    await user.click(await screen.findByRole("option", { name: "orders_clean" }))
+    await user.click(within(dialog).getByRole("combobox", { name: "Aggregation" }))
+    await user.click(await screen.findByRole("option", { name: "count" }))
+    if (column) await user.type(within(dialog).getByRole("textbox", { name: "Column" }), column)
+    await user.click(within(dialog).getByRole("button", { name: "Define" }))
+    expect(defineMetric).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "orders_clean",
+        measure: { agg: "count", column: column || undefined },
+      }),
+    )
+  })
 
   it("filters the catalog to certified metrics", async () => {
     const user = userEvent.setup()
